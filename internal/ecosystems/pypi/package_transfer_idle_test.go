@@ -25,9 +25,11 @@ func TestPackageTransferRecoversRealIdleTimeout(t *testing.T) {
 	idle := &idlePackageUpstream{fixture: fixture}
 	upstream := httptest.NewServer(http.HandlerFunc(idle.serveHTTP))
 	t.Cleanup(upstream.Close)
+	// The range handler checks SQLite and CAS before writing response headers.
+	// Give those checks time under -race while keeping the header budget below the body idle budget.
 	service := pypi.NewService(pypi.ServiceDependencies{
 		Config: config.Config{PyPI: config.DependencyEcosystemConfig{"pypi": {
-			Registry: upstream.URL, HTTP: config.HTTPConfig{AttemptTimeout: 100 * time.Millisecond},
+			Registry: upstream.URL, HTTP: config.HTTPConfig{AttemptTimeout: 2 * time.Second},
 		}}},
 		Metadata: fixture.metadata, Objects: fixture.objects,
 	})

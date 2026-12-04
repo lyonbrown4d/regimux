@@ -124,7 +124,7 @@ func (c *Client) recordEndpointFailure(ctx context.Context, req failoverRequest,
 	now := time.Now()
 	var snapshot EndpointHealthSnapshot
 	switch {
-	case isAllowlistForbidden(err):
+	case isPublicMirrorForbidden(err):
 		snapshot = pool.recordRepositoryRequestFailure(runtime, req.repository, now)
 	case isContentInconsistent(err):
 		snapshot = pool.recordContentInconsistent(runtime, req.repository, now)

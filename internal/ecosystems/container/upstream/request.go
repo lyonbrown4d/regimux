@@ -42,12 +42,12 @@ func (c *Client) do(
 		return c.doBearerChallenge(ctx, runtime, spec, resp)
 	}
 	if resp.StatusCode == http.StatusForbidden {
-		forbiddenEvidence, evidenceErr := c.publicMirrorAllowlistForbidden(ctx, runtime, runtime, spec, resp)
+		forbiddenEvidence, evidenceErr := c.publicMirrorForbidden(ctx, runtime, runtime, spec, resp)
 		if evidenceErr != nil {
 			return upstreamResponse{}, evidenceErr
 		}
-		if forbiddenEvidence {
-			return upstreamResponse{}, withAllowlistForbidden(spec.operation)
+		if forbiddenEvidence != "" {
+			return upstreamResponse{}, withPublicMirrorForbidden(spec.operation, forbiddenEvidence)
 		}
 	}
 	return resp, nil
@@ -88,12 +88,12 @@ func (c *Client) handleBearerRetry(
 	retryResp upstreamResponse,
 ) (upstreamResponse, error) {
 	if retryResp.StatusCode == http.StatusForbidden {
-		forbiddenEvidence, evidenceErr := c.publicMirrorAllowlistForbidden(ctx, configuredRuntime, retryRuntime, spec, retryResp)
+		forbiddenEvidence, evidenceErr := c.publicMirrorForbidden(ctx, configuredRuntime, retryRuntime, spec, retryResp)
 		if evidenceErr != nil {
 			return upstreamResponse{}, evidenceErr
 		}
-		if forbiddenEvidence {
-			return upstreamResponse{}, withAllowlistForbidden(spec.operation)
+		if forbiddenEvidence != "" {
+			return upstreamResponse{}, withPublicMirrorForbidden(spec.operation, forbiddenEvidence)
 		}
 	}
 	if retryResp.StatusCode == http.StatusUnauthorized || retryResp.StatusCode == http.StatusForbidden {
@@ -105,17 +105,17 @@ func (c *Client) handleBearerRetry(
 	return retryResp, nil
 }
 
-func (c *Client) publicMirrorAllowlistForbidden(
+func (c *Client) publicMirrorForbidden(
 	ctx context.Context,
 	configuredRuntime upstreamRuntime,
 	requestRuntime upstreamRuntime,
 	spec requestSpec,
 	resp upstreamResponse,
-) (bool, error) {
+) (string, error) {
 	if resp.StatusCode != http.StatusForbidden || !isPublicAnonymousMirror(configuredRuntime) {
-		return false, nil
+		return "", nil
 	}
-	return c.confirmAllowlistForbidden(ctx, requestRuntime, spec, resp)
+	return c.confirmPublicMirrorForbidden(ctx, requestRuntime, spec, resp)
 }
 
 func (c *Client) execute(
@@ -210,7 +210,7 @@ func (c *Client) prepareRetry(
 			return err
 		}
 	}
-	wait, stop := attempt.backoff.Next()
+	wait, stop := attempt.backoff(safeRetryCount(attempt.number - 1))
 	if stop {
 		return nil
 	}

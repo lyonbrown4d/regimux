@@ -1,9 +1,7 @@
 package pypi
 
 import (
-	"bytes"
 	"context"
-	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -13,7 +11,6 @@ import (
 	"github.com/lyonbrown4d/regimux/internal/artifactcache"
 	"github.com/lyonbrown4d/regimux/internal/clientfactory"
 	"github.com/lyonbrown4d/regimux/internal/config"
-	"github.com/lyonbrown4d/regimux/internal/upstreamhttp"
 	"github.com/samber/lo"
 	"github.com/samber/oops"
 )
@@ -88,7 +85,8 @@ func (s *Service) getFromUpstream(ctx context.Context, req Request, requestRoute
 	if requestRoute.Kind == RoutePackage {
 		return s.getPackage(ctx, req, requestRoute, upstreamCfg, mode)
 	}
-	cached, cachedOK, err := s.cached(ctx, requestRoute)
+	publicURL := requestPublicURL(s.publicURL, req.PublicURL)
+	cached, cachedOK, err := s.cached(ctx, requestRoute, publicURL)
 	if err != nil {
 		return nil, err
 	}
@@ -126,9 +124,9 @@ type upstreamFillRequest struct {
 func (s *Service) coalesceFill(fillReq upstreamFillRequest) (*Response, error) {
 	resp, err := s.fills.Coalesce(artifactcache.CoalesceRequest[*Response]{
 		Context: fillReq.ctx,
-		Key:     artifactKey(fillReq.route),
+		Key:     simpleIndexFillKey(fillReq.route, requestPublicURL(s.publicURL, fillReq.req.PublicURL)),
 		Wait: func() (*Response, bool, error) {
-			refreshed, ok, refreshErr := s.cached(fillReq.ctx, fillReq.route)
+			refreshed, ok, refreshErr := s.cached(fillReq.ctx, fillReq.route, requestPublicURL(s.publicURL, fillReq.req.PublicURL))
 			if refreshErr != nil {
 				return nil, true, refreshErr
 			}
@@ -211,55 +209,6 @@ func (s *Service) refresh(ctx context.Context, req Request) (*Response, error) {
 	}
 	req.SkipPullRecord = true
 	return s.getFromUpstream(ctx, req, requestRoute, upstreamCfg, requestModeRefresh)
-}
-
-const pypiSimpleIndexMaxBytes int64 = 32 << 20
-
-func (s *Service) prepareFetched(req Request, requestRoute Route, fetched *upstreamFetch) (*upstreamFetch, error) {
-	if fetched == nil || fetched.body == nil || requestRoute.Kind != RouteSimple {
-		return fetched, nil
-	}
-	body, err := upstreamhttp.ReadAllLimited(fetched.body, pypiSimpleIndexMaxBytes)
-	if err != nil {
-		closeReadCloser(fetched.body, s.logger, "close oversized pypi upstream index")
-		return nil, wrapError(err, "read pypi upstream body")
-	}
-	closeReadCloser(fetched.body, s.logger, "close pypi upstream body")
-
-	rewritten, err := rewriteSimpleIndexLinksLimited(
-		body,
-		requestRoute.Alias,
-		fetched.requestURL,
-		requestPublicURL(s.publicURL, req.PublicURL),
-		pypiSimpleIndexMaxBytes,
-	)
-	if err != nil {
-		return nil, err
-	}
-	headers := fetched.headers.Clone()
-	if headers == nil {
-		headers = make(http.Header)
-	}
-	headers.Set("X-Regimux-Metadata-Format", pypiSimpleIndexFormat)
-	payload := rewritten
-	if bytes.Equal(body, rewritten) {
-		payload = body
-	} else {
-		headers.Del("Content-Length")
-	}
-	if int64(len(payload)) > pypiSimpleIndexMaxBytes {
-		return nil, errors.New("rewritten pypi simple index exceeds body limit")
-	}
-	materialized, err := materializeSimpleIndexBody(payload)
-	if err != nil {
-		return nil, wrapError(err, "spool rewritten pypi simple index")
-	}
-	return &upstreamFetch{
-		status:     fetched.status,
-		headers:    headers,
-		body:       materialized,
-		requestURL: fetched.requestURL,
-	}, nil
 }
 
 func (s *Service) upstream(alias string) (config.UpstreamConfig, bool) {

@@ -13,8 +13,8 @@ func shouldFailover(req failoverRequest, err error) bool {
 	if err == nil {
 		return false
 	}
-	allowlistErr, isAllowlist := errors.AsType[*allowlistForbiddenError](err)
-	if isAllowlist && allowlistErr != nil {
+	mirrorForbiddenErr, isMirrorForbidden := errors.AsType[*publicMirrorForbiddenError](err)
+	if isMirrorForbidden && mirrorForbiddenErr != nil {
 		return req.allowPublicMirrorForbidden && req.endpointIsMirror && !req.endpointAuthenticated
 	}
 	authenticatedErr, isAuthenticated := errors.AsType[*authenticatedUpstreamStatusError](err)

@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/lyonbrown4d/regimux/internal/cache/backend"
 	"github.com/lyonbrown4d/regimux/internal/ecosystems/container/upstream"
 )
 
@@ -88,122 +87,6 @@ func (p blobProxy) fetchRangeStream(ctx context.Context, req BlobRequest) (*Blob
 	p.logBlobCacheHit(ctx, req, "stream_and_cache_range_fill")
 	p.publishStreamCacheFallback(ctx, req, "range_request")
 	return p.fetchStored(ctx, req)
-}
-
-func (p blobProxy) fetchFullStreamAndStore(ctx context.Context, req BlobRequest) (*BlobReadResult, error) {
-	key := blobFillCacheKey(req.Digest)
-	for {
-		fill, owner := p.fills.Begin(key)
-		attempt := blobFillAttempt{ctx: ctx, req: req, key: key, fill: fill}
-		if owner {
-			result, retry, err := p.fetchFullStreamAndStoreLocalOwner(attempt)
-			if err != nil || !retry {
-				return result, err
-			}
-			continue
-		}
-		result, retry, err := p.waitForStreamedFullBlob(attempt)
-		if err != nil || !retry {
-			return result, err
-		}
-	}
-}
-
-func (p blobProxy) waitForStreamedFullBlob(attempt blobFillAttempt) (*BlobReadResult, bool, error) {
-	if err := attempt.fill.Wait(attempt.ctx); err != nil {
-		if ctxErr := attempt.ctx.Err(); ctxErr != nil {
-			return nil, false, wrapError(ctxErr, "wait for streamed blob cache fill")
-		}
-		p.logBlobStreamCacheError(attempt.ctx, attempt.req, "streamed blob cache fill failed; retrying blob fetch", err)
-		p.publishStreamCacheFallback(attempt.ctx, attempt.req, "stream_fill_failed_retry")
-		return nil, true, nil
-	}
-	if cached, ok, err := p.lookupSmallBlobCache(attempt.ctx, attempt.req); err != nil || ok {
-		return cached, false, err
-	}
-	if cached, ok, err := p.lookup(attempt.ctx, attempt.req); err != nil || ok {
-		return cached, false, err
-	}
-	p.logBlobLookupSkip(attempt.ctx, attempt.req, "streamed_blob_fill_completed_without_object")
-	p.publishStreamCacheFallback(attempt.ctx, attempt.req, "stream_fill_missing_object_retry")
-	return nil, true, nil
-}
-
-func (p blobProxy) fetchFullStreamAndStoreLocalOwner(attempt blobFillAttempt) (*BlobReadResult, bool, error) {
-	for {
-		lease, owner := p.acquireBlobFillLease(attempt.ctx, attempt.req)
-		if !owner {
-			if err := p.waitForBlobFillLeaseOwner(attempt); err != nil {
-				return nil, false, err
-			}
-			continue
-		}
-
-		if cached, ok, err := p.lookupAfterBlobFillLease(attempt, lease); err != nil || ok {
-			return cached, false, err
-		}
-		return p.fetchFullStreamAndStoreOwner(blobFillOwner{blobFillAttempt: attempt, lease: lease})
-	}
-}
-
-func (p blobProxy) waitForBlobFillLeaseOwner(attempt blobFillAttempt) error {
-	if err := waitForBlobFillLeasePoll(attempt.ctx); err != nil {
-		p.fills.Finish(attempt.key, attempt.fill, err)
-		return err
-	}
-	return nil
-}
-
-func (p blobProxy) lookupAfterBlobFillLease(attempt blobFillAttempt, lease backend.Lease) (*BlobReadResult, bool, error) {
-	if cached, ok, err := p.lookupSmallBlobCache(attempt.ctx, attempt.req); err != nil || ok {
-		p.releaseBlobFillLease(attempt.ctx, attempt.req, lease)
-		p.fills.Finish(attempt.key, attempt.fill, err)
-		return cached, true, err
-	}
-	if cached, ok, err := p.lookup(attempt.ctx, attempt.req); err != nil || ok {
-		p.releaseBlobFillLease(attempt.ctx, attempt.req, lease)
-		p.fills.Finish(attempt.key, attempt.fill, err)
-		return cached, true, err
-	}
-	return nil, false, nil
-}
-
-func (p blobProxy) fetchFullStreamAndStoreOwner(owner blobFillOwner) (*BlobReadResult, bool, error) {
-	releaseLease := p.startBlobFillLease(owner.ctx, owner.req, owner.lease)
-	resp, err := p.client.GetBlob(owner.ctx, upstream.GetBlobRequest{
-		UpstreamAlias: owner.req.UpstreamAlias,
-		Repo:          owner.req.Repo,
-		Digest:        owner.req.Digest,
-		Method:        owner.req.Method,
-	})
-	if err != nil {
-		releaseLease()
-		p.fills.Finish(owner.key, owner.fill, err)
-		return nil, false, wrapError(err, "stream blob from upstream")
-	}
-	if err := validateStoredBlobDigest(owner.req.Digest, resp.Digest); err != nil {
-		releaseLease()
-		p.fills.Finish(owner.key, owner.fill, err)
-		if closeErr := closeHTTPBody(resp.Body, "blob stream response body"); closeErr != nil {
-			return nil, false, joinError("close blob stream after digest mismatch", err, closeErr)
-		}
-		return nil, false, err
-	}
-
-	mediaType := contentTypeFromHeader(resp.Headers)
-	reader := p.streamBlobToCache(owner.ctx, owner.req, resp, mediaType, func(err error) {
-		releaseLease()
-		p.fills.Finish(owner.key, owner.fill, err)
-	})
-	p.logBlobCacheHit(owner.ctx, owner.req, "stream_and_cache_full")
-	return &BlobReadResult{
-		Reader:  reader,
-		Digest:  resp.Digest,
-		Size:    resp.Size,
-		Status:  resp.StatusCode,
-		Headers: resp.Headers,
-		Cache:   CacheMiss,
-	}, false, nil
 }
 
 func blobFillCacheKey(digest string) string {

@@ -106,7 +106,7 @@ func TestBlobProxyHeadMissBypassesStoreWhenStreamAndCacheEnabled(t *testing.T) {
 	assertObjectPresence(ctx, t, objects, digest, false)
 }
 
-func TestBlobProxyConcurrentFullMissWaitsForStreamedFill(t *testing.T) {
+func TestBlobProxyConcurrentPrewarmWaitsForStreamedFill(t *testing.T) {
 	ctx := context.Background()
 	body := []byte("0123456789")
 	digest := testDigestFor(body)
@@ -147,6 +147,7 @@ func TestBlobProxyConcurrentFullMissWaitsForStreamedFill(t *testing.T) {
 			Repo:          "library/alpine",
 			Digest:        digest,
 			Method:        http.MethodGet,
+			Prewarm:       true,
 		})
 		secondCh <- blobGetResult{result: result, err: getErr}
 	}()
@@ -174,7 +175,7 @@ func TestBlobProxyConcurrentFullMissWaitsForStreamedFill(t *testing.T) {
 	assertBlobRequestCounters(t, client, 1, 0)
 }
 
-func TestBlobProxyDistributedFullMissWaitsForStreamedFill(t *testing.T) {
+func TestBlobProxyDistributedPrewarmWaitsForStreamedFill(t *testing.T) {
 	ctx := context.Background()
 	body := []byte("0123456789")
 	digest := testDigestFor(body)
@@ -212,6 +213,7 @@ func TestBlobProxyDistributedFullMissWaitsForStreamedFill(t *testing.T) {
 			Repo:          "library/alpine",
 			Digest:        digest,
 			Method:        http.MethodGet,
+			Prewarm:       true,
 		})
 		secondCh <- blobGetResult{result: result, err: getErr}
 	}()

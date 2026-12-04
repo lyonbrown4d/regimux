@@ -56,7 +56,8 @@ func (s *Service) getFromUpstream(
 		s.recordPolicyDeniedPull(ctx, req, requestRoute, err)
 		return nil, err
 	}
-	cached, cachedOK, err := s.cached(ctx, requestRoute)
+	publicURL := requestPublicURL(s.publicURL, req.ProxyBaseURL)
+	cached, cachedOK, err := s.cached(ctx, requestRoute, publicURL)
 	if err != nil {
 		return nil, err
 	}
@@ -94,9 +95,9 @@ type upstreamFillRequest struct {
 func (s *Service) coalesceFill(fillReq upstreamFillRequest) (*Response, error) {
 	resp, err := s.fills.Coalesce(artifactcache.CoalesceRequest[*Response]{
 		Context: fillReq.ctx,
-		Key:     artifactKey(fillReq.route),
+		Key:     metadataFillKey(fillReq.route, requestPublicURL(s.publicURL, fillReq.req.ProxyBaseURL)),
 		Wait: func() (*Response, bool, error) {
-			refreshed, ok, refreshErr := s.cached(fillReq.ctx, fillReq.route)
+			refreshed, ok, refreshErr := s.cached(fillReq.ctx, fillReq.route, requestPublicURL(s.publicURL, fillReq.req.ProxyBaseURL))
 			if refreshErr != nil {
 				return nil, true, refreshErr
 			}

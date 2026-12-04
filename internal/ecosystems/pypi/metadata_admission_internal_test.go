@@ -189,7 +189,7 @@ func TestPrepareSimpleIndexAcceptsNilHeaders(t *testing.T) {
 			t.Errorf("close spooled index: %v", closeErr)
 		}
 	}()
-	if prepared.headers.Get("X-Regimux-Metadata-Format") != pypiSimpleIndexFormat {
+	if prepared.headers.Get("X-Regimux-Metadata-Format") != simpleIndexFormatForPublicURL("") {
 		t.Fatalf("metadata format header = %q", prepared.headers.Get("X-Regimux-Metadata-Format"))
 	}
 }

@@ -51,7 +51,7 @@ func (s *Service) cachedLegacyPackageDigest(ctx context.Context, alias, project 
 	if err != nil {
 		return ""
 	}
-	cached, cachedOK, err := s.cached(ctx, simpleRoute)
+	cached, cachedOK, err := s.cached(ctx, simpleRoute, s.publicURL)
 	if err != nil || !cachedOK || cached.body == nil {
 		return ""
 	}

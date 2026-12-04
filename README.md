@@ -11,7 +11,9 @@ Container registry, Go modules, npm, PyPI, Maven, and dist binary distribution m
 
 ## Upstream and cache failure handling
 
-For anonymous public container mirrors, set `mirror_forbidden_policy = "public"` on the upstream to allow fallback when a mirror explicitly reports an allowlist restriction. The default is `"terminal"`. Anonymous Bearer challenges are supported; configured credentials and ordinary permission denials remain terminal. Coverage cooldown applies to the affected endpoint and repository.
+When deploying behind a reverse proxy, set `server.public_url` to the URL clients use. npm and PyPI use it to build tarball and wheel links. A container environment setting named `REGIMUX_SERVER__PUBLIC_URL` takes precedence over the HCL value. After changing a Compose environment value, recreate the RegiMux container so the new setting takes effect. Cached npm metadata and PyPI indexes are refreshed on demand when the public URL changes.
+
+For anonymous public container mirrors, set `mirror_forbidden_policy = "public"` on the upstream to allow fallback for explicit allowlist restrictions and the recognized `only support mainland China` response. The default is `"terminal"`. Anonymous Bearer challenges are supported. Denials for requests with configured credentials and other permission denials remain terminal. Coverage cooldown applies to the affected endpoint and repository.
 
 OCI operations backed by ORAS validate bearer token realms and token-service redirects. Private token services on the registry hostname remain supported; a different private hostname is rejected. Expose a trusted private authentication service through the registry hostname when needed, preserving HTTPS for HTTPS registries.
 

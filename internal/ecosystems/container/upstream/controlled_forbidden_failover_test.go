@@ -18,6 +18,46 @@ func TestPublicMirrorForbiddenFailoverManifestMethods(t *testing.T) {
 	}
 }
 
+func TestPublicMirrorGeographyDeniedFailoverManifestMethods(t *testing.T) {
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		t.Run(method, func(t *testing.T) {
+			var deniedRequests atomic.Int32
+			allowlistMirror := httptest.NewServer(publicAllowlistForbiddenHandler(t, &deniedRequests))
+			defer allowlistMirror.Close()
+			var geographyRequests atomic.Int32
+			geographyMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				geographyRequests.Add(1)
+				w.WriteHeader(http.StatusForbidden)
+				writeString(t, w, "only support mainland China")
+			}))
+			defer geographyMirror.Close()
+			var workingRequests atomic.Int32
+			workingMirror := httptest.NewServer(publicManifestHandler(t, &workingRequests))
+			defer workingMirror.Close()
+
+			var canonicalRequests atomic.Int32
+			primary := httptest.NewServer(publicManifestHandler(t, &canonicalRequests))
+			defer primary.Close()
+			client := newTestClient(map[string]upstream.Config{
+				"hub": {Registry: primary.URL, Mirrors: []string{allowlistMirror.URL, geographyMirror.URL, workingMirror.URL}, MirrorForbiddenPolicy: "public", MirrorPolicy: "ordered"},
+			})
+			resp, err := client.GetManifest(context.Background(), upstream.GetManifestRequest{
+				UpstreamAlias: "hub", Repo: "library/nginx", Reference: "latest", Method: method,
+			})
+			requireNoError(t, err, "GetManifest")
+			closeBody(t, resp.Body)
+			wantDeniedRequests := int32(1)
+			if method == http.MethodHead {
+				wantDeniedRequests++
+			}
+			requireEqual(t, deniedRequests.Load(), wantDeniedRequests, "allowlist mirror requests")
+			requireEqual(t, geographyRequests.Load(), wantDeniedRequests, "geography mirror requests")
+			requireEqual(t, workingRequests.Load(), int32(1), "working mirror requests")
+			requireEqual(t, canonicalRequests.Load(), int32(0), "canonical requests")
+		})
+	}
+}
+
 func assertPublicMirrorManifestFallback(t *testing.T, method string) {
 	t.Helper()
 	var mirrorRequests atomic.Int32

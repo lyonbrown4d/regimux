@@ -92,7 +92,7 @@ func TestPrepareMetadataAcceptsNilHeaders(t *testing.T) {
 			t.Errorf("close spooled metadata: %v", err)
 		}
 	}()
-	if prepared.headers.Get("X-Regimux-Metadata-Format") != npmMetadataFormat {
+	if prepared.headers.Get("X-Regimux-Metadata-Format") != metadataFormatForPublicURL("") {
 		t.Fatalf("metadata format header = %q", prepared.headers.Get("X-Regimux-Metadata-Format"))
 	}
 }

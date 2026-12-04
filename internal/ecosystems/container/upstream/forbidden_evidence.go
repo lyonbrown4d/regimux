@@ -22,25 +22,25 @@ func isPublicAnonymousMirror(runtime upstreamRuntime) bool {
 		!isAuthenticated(runtime.config.Auth)
 }
 
-// confirmAllowlistForbidden reads bounded evidence for GET responses. HEAD
+// confirmPublicMirrorForbidden reads bounded evidence for GET responses. HEAD
 // responses have no body, so it issues a GET to the same endpoint with the
 // same endpoint-scoped credentials before treating the 403 as mirror coverage.
-func (c *Client) confirmAllowlistForbidden(
+func (c *Client) confirmPublicMirrorForbidden(
 	ctx context.Context,
 	runtime upstreamRuntime,
 	spec requestSpec,
 	resp upstreamResponse,
-) (bool, error) {
+) (string, error) {
 	evidenceCtx, cancel := context.WithTimeout(ctx, forbiddenEvidenceTimeout)
 	defer cancel()
 
 	if resp.Body != nil {
 		body, readErr := readBoundedBody(evidenceCtx, resp.Body)
 		if readErr != nil {
-			return false, requestContextError(ctx)
+			return "", requestContextError(ctx)
 		}
 		if spec.method != http.MethodHead {
-			return isAllowlistForbiddenBody(body), nil
+			return publicMirrorForbiddenReason(body), nil
 		}
 	}
 
@@ -48,19 +48,19 @@ func (c *Client) confirmAllowlistForbidden(
 	confirmSpec.method = http.MethodGet
 	confirmed, err := c.execute(evidenceCtx, runtime, confirmSpec)
 	if err != nil {
-		return false, requestContextError(ctx)
+		return "", requestContextError(ctx)
 	}
 	if confirmed.StatusCode != http.StatusForbidden {
 		if closeErr := closeBody(confirmed.Body); closeErr != nil {
-			return false, wrapError(closeErr, "close public mirror evidence response")
+			return "", wrapError(closeErr, "close public mirror evidence response")
 		}
-		return false, nil
+		return "", nil
 	}
 	body, err := readBoundedBody(evidenceCtx, confirmed.Body)
 	if err != nil {
-		return false, requestContextError(ctx)
+		return "", requestContextError(ctx)
 	}
-	return isAllowlistForbiddenBody(body), nil
+	return publicMirrorForbiddenReason(body), nil
 }
 
 func requestContextError(ctx context.Context) error {
@@ -95,10 +95,20 @@ func readBoundedBody(ctx context.Context, body io.ReadCloser) ([]byte, error) {
 	return data, nil
 }
 
-func isAllowlistForbiddenBody(body []byte) bool {
+func publicMirrorForbiddenReason(body []byte) string {
 	if len(body) == 0 || len(body) > maxForbiddenEvidenceBytes {
-		return false
+		return ""
 	}
+	if strings.EqualFold(strings.TrimSpace(string(body)), "only support mainland China") {
+		return "provider reports mainland China restriction"
+	}
+	if isAllowlistForbiddenBody(body) {
+		return "allowlist denial"
+	}
+	return ""
+}
+
+func isAllowlistForbiddenBody(body []byte) bool {
 	var payload struct {
 		Errors []struct {
 			Code    string `json:"code"`
@@ -107,11 +117,15 @@ func isAllowlistForbiddenBody(body []byte) bool {
 	}
 	if json.Unmarshal(body, &payload) == nil {
 		for _, item := range payload.Errors {
-			if strings.EqualFold(item.Code, "DENIED") && strings.Contains(strings.ToLower(item.Message), "allowlist") {
+			message := strings.ToLower(item.Message)
+			if strings.EqualFold(item.Code, "DENIED") && strings.Contains(message, "allowlist") {
 				return true
 			}
 		}
 	}
 	text := strings.ToLower(string(body))
-	return strings.Contains(text, "allowlist") && strings.Contains(text, "denied")
+	if strings.Contains(text, "allowlist") && strings.Contains(text, "denied") {
+		return true
+	}
+	return false
 }

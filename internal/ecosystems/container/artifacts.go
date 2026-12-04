@@ -55,6 +55,7 @@ func (e *RegistryEndpoint) fillManifestBlobs(
 			Repo:          route.Repo,
 			Digest:        descriptor.digest,
 			Method:        http.MethodGet,
+			Prewarm:       true,
 		})
 		if err != nil {
 			e.logger.WarnContext(ctx, "manifest blob fill failed",

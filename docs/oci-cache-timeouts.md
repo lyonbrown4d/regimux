@@ -32,7 +32,9 @@ The object-open timer cancels the attempt context. The backend must honor cancel
 
 ## Fallback and disk L1 boundaries
 
-An initial stored-object body-open error can trigger an upstream fallback. The four shared fallback slots limit those fallback transfers through body completion, close, or cancellation. They do not limit concurrent cache `Get` calls, continuation reopens, or the number of callers waiting for a fallback slot. Waiting for a slot uses the caller context. Metadata, membership, and `Stat` failures do not enter this body-open fallback path; an object-not-found result follows the ordinary cache-miss path.
+An initial stored-object body-open error can trigger an upstream fallback. The four shared fallback slots limit these transfers through body completion, close, or cancellation. Waiting for a slot uses the caller context. Metadata, membership, and `Stat` failures do not enter this body-open fallback path. An object-not-found result follows the ordinary cache-miss path.
+
+With `stream_and_cache = true`, a full client GET that encounters an active blob fill waits up to 250 ms for the fill to make the object available. If the object is still missing, the request can wait up to another 250 ms for one of the shared fallback slots and then stream a verified response from upstream. The original fill owns the cache write. Manifest-driven prewarming continues to wait for the active fill. The fixed waits cover fill coordination and fallback admission. The object store and upstream network have their own request budgets, and the caller can cancel at any time.
 
 After a cached response has started streaming, continuation recovery reopens the same object store. It does not switch that response to the upstream fallback. If the upstream is unavailable, an initial fallback can also fail even when the original cache open merely needed more time. Choose a larger open budget from observed successful cache-open latency, while accounting for the caller's deadline.
 

@@ -16,18 +16,19 @@ type authenticatedUpstreamStatusError struct {
 	err error
 }
 
-type allowlistForbiddenError struct {
-	err error
+type publicMirrorForbiddenError struct {
+	err    error
+	reason string
 }
 
-func (e *allowlistForbiddenError) Error() string {
+func (e *publicMirrorForbiddenError) Error() string {
 	if e == nil || e.err == nil {
-		return "public mirror denied the repository because it is not in the allowlist"
+		return "public mirror denied the repository based on provider coverage evidence"
 	}
-	return e.err.Error()
+	return e.err.Error() + ": " + e.reason
 }
 
-func (e *allowlistForbiddenError) Unwrap() error {
+func (e *publicMirrorForbiddenError) Unwrap() error {
 	if e == nil {
 		return nil
 	}
@@ -98,11 +99,14 @@ func withAuthenticatedUpstreamStatus(status int, kind string) error {
 	}
 }
 
-func withAllowlistForbidden(kind string) error {
-	return &allowlistForbiddenError{err: withUpstreamStatus(http.StatusForbidden, MapStatus(http.StatusForbidden, kind))}
+func withPublicMirrorForbidden(kind, reason string) error {
+	return &publicMirrorForbiddenError{
+		err:    withUpstreamStatus(http.StatusForbidden, MapStatus(http.StatusForbidden, kind)),
+		reason: reason,
+	}
 }
 
-func isAllowlistForbidden(err error) bool {
-	allowlistErr, ok := errors.AsType[*allowlistForbiddenError](err)
-	return ok && allowlistErr != nil
+func isPublicMirrorForbidden(err error) bool {
+	mirrorErr, ok := errors.AsType[*publicMirrorForbiddenError](err)
+	return ok && mirrorErr != nil
 }

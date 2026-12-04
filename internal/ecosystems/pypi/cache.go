@@ -2,15 +2,26 @@ package pypi
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"time"
 
 	"github.com/lyonbrown4d/regimux/internal/artifactcache"
 	"github.com/lyonbrown4d/regimux/internal/upstreamhttp"
 )
 
-const pypiSimpleIndexFormat = "pypi:2"
+const pypiSimpleIndexFormat = "pypi:3"
 
-func (s *Service) cached(ctx context.Context, requestRoute Route) (storedResponse, bool, error) {
+func simpleIndexPublicURLFingerprint(publicURL string) string {
+	digest := sha256.Sum256([]byte(publicURL))
+	return hex.EncodeToString(digest[:])
+}
+
+func simpleIndexFormatForPublicURL(publicURL string) string {
+	return pypiSimpleIndexFormat + ":" + simpleIndexPublicURLFingerprint(publicURL)
+}
+
+func (s *Service) cached(ctx context.Context, requestRoute Route, publicURL string) (storedResponse, bool, error) {
 	if s.cache == nil {
 		return storedResponse{}, false, nil
 	}
@@ -33,7 +44,7 @@ func (s *Service) cached(ctx context.Context, requestRoute Route) (storedRespons
 		cancel()
 		return storedResponse{}, false, nil
 	}
-	if requestRoute.Kind == RouteSimple && entry.Headers.Get("X-Regimux-Metadata-Format") != pypiSimpleIndexFormat {
+	if requestRoute.Kind == RouteSimple && entry.Headers.Get("X-Regimux-Metadata-Format") != simpleIndexFormatForPublicURL(publicURL) {
 		cancel()
 		closeReadCloser(entry.Body, s.logger, "close incompatible cached pypi simple index")
 		return storedResponse{}, false, nil
@@ -46,6 +57,14 @@ func (s *Service) cached(ctx context.Context, requestRoute Route) (storedRespons
 		body:    entry.Body,
 		expired: entry.Expired,
 	}, true, nil
+}
+
+func simpleIndexFillKey(requestRoute Route, publicURL string) artifactcache.Key {
+	key := artifactKey(requestRoute)
+	if requestRoute.Kind == RouteSimple {
+		key.Reference += ":public-url:" + simpleIndexPublicURLFingerprint(publicURL)
+	}
+	return key
 }
 
 func artifactKey(requestRoute Route) artifactcache.Key {

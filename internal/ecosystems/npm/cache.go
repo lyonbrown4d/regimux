@@ -2,14 +2,25 @@ package npm
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 
 	"github.com/lyonbrown4d/regimux/internal/artifactcache"
 	"github.com/samber/oops"
 )
 
-const npmMetadataFormat = "npm:2"
+const npmMetadataFormat = "npm:3"
 
-func (s *Service) cached(ctx context.Context, requestRoute route) (storedResponse, bool, error) {
+func metadataPublicURLFingerprint(publicURL string) string {
+	digest := sha256.Sum256([]byte(publicURL))
+	return hex.EncodeToString(digest[:])
+}
+
+func metadataFormatForPublicURL(publicURL string) string {
+	return npmMetadataFormat + ":" + metadataPublicURLFingerprint(publicURL)
+}
+
+func (s *Service) cached(ctx context.Context, requestRoute route, publicURL string) (storedResponse, bool, error) {
 	if s.cache == nil {
 		return storedResponse{}, false, nil
 	}
@@ -20,7 +31,7 @@ func (s *Service) cached(ctx context.Context, requestRoute route) (storedRespons
 	if !ok {
 		return storedResponse{}, false, nil
 	}
-	if requestRoute.Kind == routeMetadata && entry.Headers.Get("X-Regimux-Metadata-Format") != npmMetadataFormat {
+	if requestRoute.Kind == routeMetadata && entry.Headers.Get("X-Regimux-Metadata-Format") != metadataFormatForPublicURL(publicURL) {
 		closeReadCloser(entry.Body, s.logger, "close incompatible cached npm metadata")
 		return storedResponse{}, false, nil
 	}
@@ -31,6 +42,14 @@ func (s *Service) cached(ctx context.Context, requestRoute route) (storedRespons
 		body:    entry.Body,
 		expired: entry.Expired,
 	}, true, nil
+}
+
+func metadataFillKey(requestRoute route, publicURL string) artifactcache.Key {
+	key := artifactKey(requestRoute)
+	if requestRoute.Kind == routeMetadata {
+		key.Reference += ":public-url:" + metadataPublicURLFingerprint(publicURL)
+	}
+	return key
 }
 
 func (s *Service) store(ctx context.Context, requestRoute route, fetched *upstreamFetch) (storedResponse, error) {

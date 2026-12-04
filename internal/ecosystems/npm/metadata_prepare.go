@@ -27,8 +27,9 @@ func (s *Service) prepareFetched(req Request, requestRoute route, fetched *upstr
 	}
 	closeReadCloser(fetched.body, s.logger, "close npm upstream body")
 
+	publicURL := requestPublicURL(s.publicURL, req.ProxyBaseURL)
 	rewritten, changed, err := rewriteMetadata(body,
-		localBase(requestPublicURL(s.publicURL, req.ProxyBaseURL), requestRoute.Alias), fetched.registryBaseURL, fetched.requestURL)
+		localBase(publicURL, requestRoute.Alias), fetched.registryBaseURL, fetched.requestURL)
 	if err != nil {
 		return nil, err
 	}
@@ -36,7 +37,7 @@ func (s *Service) prepareFetched(req Request, requestRoute route, fetched *upstr
 	if headers == nil {
 		headers = make(http.Header)
 	}
-	headers.Set("X-Regimux-Metadata-Format", npmMetadataFormat)
+	headers.Set("X-Regimux-Metadata-Format", metadataFormatForPublicURL(publicURL))
 	payload := body
 	if changed {
 		headers.Del("Content-Length")

@@ -85,6 +85,7 @@ type BlobRequest struct {
 	Digest        string
 	Range         *object.HTTPRange
 	Method        string
+	Prewarm       bool
 }
 
 type BlobReadResult struct {
