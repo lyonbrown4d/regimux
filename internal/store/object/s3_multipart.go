@@ -123,6 +123,11 @@ func (u *multipartUpload) submitParts(source io.ReaderAt) error {
 
 func (u *multipartUpload) submit(number int32, body io.Reader, size int64) {
 	u.group.Go(func() error {
+		// The worker slot may have become available after its context was canceled.
+		if err := u.groupCtx.Err(); err != nil {
+			return fmt.Errorf("upload S3 part %d: %w", number, err)
+		}
+
 		output, err := u.store.client.UploadPart(u.groupCtx, &s3.UploadPartInput{
 			Body:          body,
 			ContentLength: aws.Int64(size),

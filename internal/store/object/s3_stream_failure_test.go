@@ -8,11 +8,95 @@ import (
 	"os"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/lyonbrown4d/regimux/internal/store/object"
 	ocidigest "github.com/opencontainers/go-digest"
+	"github.com/stretchr/testify/require"
 )
+
+func TestS3MultipartCallerCancellationAbortsWithoutStartingQueuedPart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := &cancelingS3MultipartClient{
+			fakeS3Client: newFakeS3Client(),
+			partEntered:  make(chan struct{}),
+			t:            t,
+		}
+		store, err := object.NewS3WithClient(client, object.S3Options{
+			Bucket: "cancel", Prefix: "cancel", PartSize: testS3PartSize, UploadConcurrency: 1,
+		})
+		require.NoError(t, err)
+
+		ctx, cancel := context.WithCancel(context.WithValue(t.Context(), s3AbortContextKey{}, "caller"))
+		defer cancel()
+		const size = testS3PartSize + 1
+		digester := ocidigest.Canonical.Digester()
+		source := repeatedS3Bytes{value: 7}
+		_, err = io.Copy(digester.Hash(), io.LimitReader(source, size))
+		require.NoError(t, err)
+		digest := digester.Digest().String()
+
+		result := make(chan error, 1)
+		go func() {
+			_, err := store.Put(ctx, digest, io.LimitReader(source, size), object.PutOptions{})
+			result <- err
+		}()
+		select {
+		case <-client.partEntered:
+		case err := <-result:
+			t.Fatalf("upload returned before the first part started: %v", err)
+		}
+		// The first request occupies the only worker while submission waits for a slot.
+		synctest.Wait()
+		cancel()
+		require.ErrorIs(t, <-result, context.Canceled)
+		require.EqualValues(t, 1, client.partCalls.Load())
+		require.EqualValues(t, 1, client.abortCalls.Load())
+		require.Zero(t, client.uploadCount())
+		_, found := client.object(testS3Key("cancel", digest))
+		require.False(t, found)
+	})
+}
+
+type s3AbortContextKey struct{}
+
+type cancelingS3MultipartClient struct {
+	*fakeS3Client
+	partEntered chan struct{}
+	partCalls   atomic.Int32
+	abortCalls  atomic.Int32
+	t           *testing.T
+}
+
+func (client *cancelingS3MultipartClient) UploadPart(
+	ctx context.Context,
+	_ *s3.UploadPartInput,
+	_ ...func(*s3.Options),
+) (*s3.UploadPartOutput, error) {
+	if client.partCalls.Add(1) == 1 {
+		close(client.partEntered)
+	}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func (client *cancelingS3MultipartClient) AbortMultipartUpload(
+	ctx context.Context,
+	input *s3.AbortMultipartUploadInput,
+	opts ...func(*s3.Options),
+) (*s3.AbortMultipartUploadOutput, error) {
+	client.abortCalls.Add(1)
+	deadline, ok := ctx.Deadline()
+	if !ok || time.Until(deadline) <= 0 || time.Until(deadline) > 30*time.Second {
+		client.t.Errorf("abort must have a live deadline within 30 seconds, got %v", deadline)
+	}
+	if got := ctx.Value(s3AbortContextKey{}); got != "caller" {
+		client.t.Errorf("abort context lost caller value: got %v", got)
+	}
+	return client.fakeS3Client.AbortMultipartUpload(ctx, input, opts...)
+}
 
 func TestS3MultipartErrorAbortsAndReleasesSpoolAndAdmission(t *testing.T) {
 	tmp := t.TempDir()

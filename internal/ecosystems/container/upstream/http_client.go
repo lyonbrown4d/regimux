@@ -9,6 +9,7 @@ import (
 	clienthttp "github.com/arcgolabs/clientx/http"
 	"github.com/lyonbrown4d/regimux/internal/clientfactory"
 	"github.com/lyonbrown4d/regimux/pkg/distribution"
+	orasauth "oras.land/oras-go/v2/registry/remote/auth"
 	"resty.dev/v3"
 )
 
@@ -71,7 +72,10 @@ func registryURL(registry, repo, operation, value string) string {
 }
 
 func pullRepositoryScope(repo string) string {
-	return "repository:" + repo + ":pull"
+	if repo == "" {
+		return "repository::pull"
+	}
+	return orasauth.ScopeRepository(repo, orasauth.ActionPull)
 }
 
 func methodOr(method, fallback string) string {

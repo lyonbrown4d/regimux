@@ -5,6 +5,7 @@ import (
 
 	collectionlist "github.com/arcgolabs/collectionx/list"
 	"github.com/lyonbrown4d/regimux/internal/ecosystem"
+	"golang.org/x/mod/module"
 )
 
 func parseGoSum(source Source, opts ParseOptions) (*collectionlist.List[Artifact], error) {
@@ -20,19 +21,21 @@ func parseGoSum(source Source, opts ParseOptions) (*collectionlist.List[Artifact
 		if len(fields) < 3 {
 			continue
 		}
-		module := strings.TrimSpace(fields[0])
-		versionRef := strings.TrimSpace(fields[1])
-		if module == "" || versionRef == "" || !strings.HasPrefix(fields[2], "h1:") {
+		if !strings.HasPrefix(fields[2], "h1:") {
 			continue
 		}
-		reference, ok := goSumReference(versionRef)
+		path, err := module.EscapePath(fields[0])
+		if err != nil {
+			continue
+		}
+		reference, ok := goSumReference(fields[1])
 		if !ok {
 			continue
 		}
 		artifacts.Add(withDefaults(Artifact{
 			Ecosystem: ecosystem.Go,
 			Alias:     alias,
-			Artifact:  module,
+			Artifact:  path,
 			Reference: reference,
 			Line:      lineNo,
 		}, source, opts))
@@ -41,18 +44,13 @@ func parseGoSum(source Source, opts ParseOptions) (*collectionlist.List[Artifact
 }
 
 func goSumReference(value string) (string, bool) {
-	value = strings.TrimSpace(value)
-	if value == "" {
+	version, isMod := strings.CutSuffix(value, "/go.mod")
+	escaped, err := module.EscapeVersion(version)
+	if err != nil {
 		return "", false
 	}
-	if version, ok := strings.CutSuffix(value, "/go.mod"); ok {
-		if version == "" {
-			return "", false
-		}
-		return "@v/" + version + ".mod", true
+	if isMod {
+		return "@v/" + escaped + ".mod", true
 	}
-	if strings.Contains(value, "/") {
-		return "", false
-	}
-	return "@v/" + value + ".zip", true
+	return "@v/" + escaped + ".zip", true
 }

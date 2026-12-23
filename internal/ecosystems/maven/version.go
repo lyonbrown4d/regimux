@@ -3,8 +3,9 @@ package maven
 import "strings"
 
 type mavenVersionToken struct {
-	value   string
-	numeric bool
+	value          string
+	numeric        bool
+	hyphenRevision bool
 }
 
 func compareMavenVersions(left, right string) int {
@@ -24,19 +25,22 @@ func tokenizeMavenVersion(version string) []mavenVersionToken {
 	version = strings.ToLower(strings.TrimSpace(version))
 	tokens := make([]mavenVersionToken, 0, 8)
 	start := 0
+	hyphenRevision := false
 
 	for index := range len(version) {
 		if isMavenVersionSeparator(version[index]) {
-			tokens = appendMavenVersionToken(tokens, version[start:index])
+			tokens = appendMavenVersionToken(tokens, version[start:index], hyphenRevision)
 			start = index + 1
+			hyphenRevision = version[index] == '-' && len(tokens) > 0 && tokens[len(tokens)-1].numeric
 			continue
 		}
 		if index > start && isMavenDigit(version[index]) != isMavenDigit(version[index-1]) {
-			tokens = appendMavenVersionToken(tokens, version[start:index])
+			tokens = appendMavenVersionToken(tokens, version[start:index], hyphenRevision)
 			start = index
+			hyphenRevision = false
 		}
 	}
-	return appendMavenVersionToken(tokens, version[start:])
+	return appendMavenVersionToken(tokens, version[start:], hyphenRevision)
 }
 
 func isMavenVersionSeparator(character byte) bool {
@@ -50,13 +54,15 @@ func isMavenDigit(character byte) bool {
 func appendMavenVersionToken(
 	tokens []mavenVersionToken,
 	value string,
+	hyphenRevision bool,
 ) []mavenVersionToken {
 	if value == "" {
 		return tokens
 	}
 	return append(tokens, mavenVersionToken{
-		value:   value,
-		numeric: isMavenDigit(value[0]),
+		value:          value,
+		numeric:        isMavenDigit(value[0]),
+		hyphenRevision: hyphenRevision,
 	})
 }
 
@@ -105,6 +111,15 @@ func compareMissingMavenToken(token mavenVersionToken) int {
 
 func compareMavenVersionTokens(left, right mavenVersionToken) int {
 	if left.numeric && right.numeric {
+		// A nonzero hyphenated revision sorts before a nonzero dotted component.
+		// Keep comparing zero padding numerically in the flat token model.
+		if left.hyphenRevision != right.hyphenRevision &&
+			!isZeroMavenNumber(left.value) && !isZeroMavenNumber(right.value) {
+			if left.hyphenRevision {
+				return -1
+			}
+			return 1
+		}
 		return compareMavenNumbers(left.value, right.value)
 	}
 	if left.numeric {
