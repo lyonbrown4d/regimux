@@ -13,7 +13,9 @@ import (
 )
 
 func TestManifestSpoolFailureFinalizesCanonicalMetadataOnly(t *testing.T) {
-	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing"))
+	tempDir := filepath.Join(t.TempDir(), "missing")
+	t.Setenv("TMPDIR", tempDir)
+	t.Setenv("TMP", tempDir)
 	completion := &trackedManifestCompletion{}
 	service := spoolFailureManifestService{completion: completion}
 	endpoint := NewRegistryEndpoint(service, nil, nil, nil, nil)

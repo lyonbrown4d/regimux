@@ -20,10 +20,10 @@ func (s *Service) fetch(ctx context.Context, cfg config.UpstreamConfig, requestR
 	var lastErr error
 	for i, endpoint := range endpoints {
 		requestURL := strings.TrimRight(endpoint, "/") + "/" + strings.TrimLeft(requestRoute.UpstreamTail, "/")
-		resp, err := s.fetchURL(ctx, cfg, requestURL, req)
+		hasNext := i+1 < len(endpoints)
+		resp, err := s.fetchURL(ctx, cfg, requestURL, req, hasNext)
 		if err == nil {
-			if shouldTryNextDistEndpoint(resp.status, i, len(endpoints)) {
-				closeReadCloser(resp.body, s.logger, "close fallback dist upstream body")
+			if hasNext && canFallbackDistStatus(resp.status) {
 				continue
 			}
 			return resp, nil
@@ -36,10 +36,6 @@ func (s *Service) fetch(ctx context.Context, cfg config.UpstreamConfig, requestR
 	return nil, wrapError(lastErr, "fetch dist upstream")
 }
 
-func shouldTryNextDistEndpoint(status, index, total int) bool {
-	return index+1 < total && canFallbackDistStatus(status)
-}
-
 func canFallbackDistStatus(status int) bool {
 	switch status {
 	case http.StatusNotFound, http.StatusGone, http.StatusRequestTimeout, http.StatusTooManyRequests:
@@ -49,12 +45,18 @@ func canFallbackDistStatus(status int) bool {
 	}
 }
 
-func (s *Service) fetchURL(ctx context.Context, cfg config.UpstreamConfig, requestURL string, distReq Request) (*upstreamFetch, error) {
+func (s *Service) fetchURL(ctx context.Context, cfg config.UpstreamConfig, requestURL string, distReq Request, hasNext bool) (*upstreamFetch, error) {
 	transferCtx, cancel := context.WithCancel(ctx)
 	resp, err := s.fetchDistAttempt(transferCtx, cfg, requestURL, distReq)
 	if err != nil {
 		cancel()
 		return nil, wrapError(err, "send dist upstream request")
+	}
+	if hasNext && canFallbackDistStatus(resp.Status) {
+		// Decide failover from the headers before an error body can stall the request.
+		cancel()
+		closeReadCloser(resp.Body, s.logger, "close fallback dist upstream body")
+		return &upstreamFetch{status: resp.Status}, nil
 	}
 	resp.Body = transfer.CancelOnClose(s.recoverDistHTTP(transferCtx, cfg, requestURL, distReq, resp), cancel)
 	defer func() {
@@ -65,7 +67,7 @@ func (s *Service) fetchURL(ctx context.Context, cfg config.UpstreamConfig, reque
 	if resp.Status == http.StatusPartialContent && !transfer.MatchesIfRange(distReq.IfRange, resp.Headers) {
 		distReq.Range, distReq.IfRange = "", ""
 		closeReadCloser(resp.Body, s.logger, "close dist mismatched If-Range response")
-		return s.fetchURL(ctx, cfg, requestURL, distReq)
+		return s.fetchURL(ctx, cfg, requestURL, distReq, hasNext)
 	}
 	body, err := materializeHTTPBody(resp.Body)
 	if err != nil {

@@ -149,6 +149,7 @@ func TestMavenMissingAttemptStopsOnCallerCancellation(t *testing.T) {
 func TestMavenUnavailableFallbackClosesRetainedMissingBody(t *testing.T) {
 	tempDir := t.TempDir()
 	t.Setenv("TMPDIR", tempDir)
+	t.Setenv("TMP", tempDir)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 

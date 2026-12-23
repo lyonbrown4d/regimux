@@ -530,6 +530,8 @@ dist {
     allow = [
       "gradle-*-bin.zip",
       "gradle-*-all.zip",
+      "gradle-*-bin.zip.sha256",
+      "gradle-*-all.zip.sha256",
     ]
 
     probe {
@@ -593,7 +595,7 @@ dist {
   #   mirrors = []
   #   mirror_policy = "ordered"
   #   tag_ttl = "24h"
-  #   allow = ["v*/node-v*", "index.json", "index.tab"]
+  #   allow = ["v*/node-v*", "v*/SHASUMS256.txt", "index.json", "index.tab"]
   # }
   #
   # hashicorp {

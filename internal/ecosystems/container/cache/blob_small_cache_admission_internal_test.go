@@ -29,7 +29,9 @@ func TestSmallBlobCacheLookupSpoolsBodyAndReleasesSlot(t *testing.T) {
 		smallCache:    smallBlobCacheConfig{enabled: true, maxSizeBytes: 1024, ttl: time.Minute},
 		smallBlobGate: gate,
 	}
-	t.Setenv("TMPDIR", t.TempDir())
+	tempDir := t.TempDir()
+	t.Setenv("TMPDIR", tempDir)
+	t.Setenv("TMP", tempDir)
 
 	result, ok, err := proxy.lookupSmallBlobCache(ctx, BlobRequest{Digest: digest, Method: http.MethodGet})
 	if err != nil || !ok {

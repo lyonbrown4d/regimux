@@ -67,6 +67,16 @@ func validateTail(tail string) error {
 	return nil
 }
 
+// A 404 on this probe lets the Go client try another proxy or verify directly.
+func isSumDBProbe(tail string) bool {
+	tail, ok := strings.CutPrefix(strings.TrimPrefix(tail, "/"), "sumdb/")
+	if !ok {
+		return false
+	}
+	name, ok := strings.CutSuffix(tail, "/supported")
+	return ok && name != "" && !strings.Contains(name, "/")
+}
+
 func isGoProxyTail(tail string) bool {
 	tail = strings.Trim(strings.TrimSpace(tail), "/")
 	return strings.Contains(tail, routeVersionMarker) || strings.HasSuffix(tail, routeLatestSuffix)

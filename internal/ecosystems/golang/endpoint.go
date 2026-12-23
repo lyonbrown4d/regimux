@@ -106,6 +106,9 @@ func (e *Endpoint) dispatch(ctx context.Context, in *input, method string) (*out
 	if in == nil {
 		return plainError(http.StatusBadRequest, "go proxy input is required"), nil
 	}
+	if isSumDBProbe(in.Tail.String()) {
+		return plainError(http.StatusNotFound, "go proxy does not serve checksum databases"), nil
+	}
 	resp, err := e.service.Get(ctx, Request{
 		Alias:  in.Alias,
 		Tail:   in.Tail.String(),

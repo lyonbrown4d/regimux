@@ -37,6 +37,6 @@ maven {
 dist {
   gradle {
     registry = "https://services.gradle.org/distributions"
-    allow = ["gradle-*-bin.zip", "gradle-*-all.zip"]
+    allow = ["gradle-*-bin.zip", "gradle-*-all.zip", "gradle-*-bin.zip.sha256", "gradle-*-all.zip.sha256"]
   }
 }

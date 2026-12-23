@@ -28,6 +28,7 @@ func (s largeMetadataService) Get(_ context.Context, _ cache.ManifestRequest) (*
 func TestRegistryMetadataSpoolRemovedWhenClientCancels(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("TMPDIR", tmp)
+	t.Setenv("TMP", tmp)
 	service := largeMetadataService{body: bytes.Repeat([]byte("x"), 8<<20)}
 	baseURL := startAPIServer(t, container.NewRegistryEndpoint(service, nil, nil, nil, nil))
 	ctx, cancel := context.WithCancel(t.Context())
