@@ -92,6 +92,28 @@ func TestLocalStoreDeleteRemovesObject(t *testing.T) {
 	}
 }
 
+func TestLocalStoreDeleteWhileReading(t *testing.T) {
+	ctx := t.Context()
+	store, _ := newLocalStore(t)
+	body := []byte("registry object body")
+	digest, _ := putTestObject(ctx, t, store, body)
+	reader, _, err := store.Get(ctx, digest, object.GetOptions{})
+	requireNoError(t, "open object", err)
+	t.Cleanup(func() { _ = reader.Close() })
+
+	requireNoError(t, "delete open object", store.Delete(ctx, digest))
+	exists, err := store.Exists(ctx, digest)
+	requireNoError(t, "exists while deleted object is open", err)
+	if exists {
+		t.Fatal("deleted object is still visible while its reader is open")
+	}
+	got, err := io.ReadAll(reader)
+	requireNoError(t, "read deleted object", err)
+	if !bytes.Equal(got, body) {
+		t.Fatalf("read deleted object: got %q, want %q", got, body)
+	}
+}
+
 func TestLocalStoreWalkObjectsListsCASObjects(t *testing.T) {
 	ctx := context.Background()
 	store, _ := newLocalStore(t)

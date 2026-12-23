@@ -36,6 +36,9 @@ func (s *Service) fetchDistAttempt(ctx context.Context, cfg config.UpstreamConfi
 		if response != nil && response.Body != nil {
 			err = errors.Join(err, response.Body.Close())
 		}
+		if !stopped && ctx.Err() == nil {
+			err = distHeaderTimeout{err}
+		}
 		return nil, wrapError(err, "fetch dist response headers")
 	}
 	response.Body = upstreamhttp.WithIdleTimeout(response.Body, cancel, cfg.HTTP.Timeout)

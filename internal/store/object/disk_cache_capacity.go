@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 )
 
 func (s *DiskCacheStore) makeRoomLocked(size int64) bool {
@@ -130,9 +131,33 @@ func (s *DiskCacheStore) removeMetadataAfterEviction(entry *diskCacheEntry) erro
 			return fmt.Errorf("remove cached metadata: %w", removeErr)
 		}
 	case errors.Is(err, os.ErrNotExist):
+		if runtime.GOOS == "windows" {
+			return verifyMissingCacheMetadata(s.rootFS, entry.metaPath)
+		}
 		return nil
 	case err != nil:
 		return fmt.Errorf("inspect cached metadata before eviction: %w", err)
+	}
+	return nil
+}
+
+func verifyMissingCacheMetadata(root *os.Root, path string) error {
+	if !filepath.IsLocal(path) {
+		return fmt.Errorf("cached metadata path %q is not relative to the cache root", path)
+	}
+	// On Windows a non-directory ancestor can also produce os.ErrNotExist.
+	for parent := filepath.Dir(filepath.Clean(path)); parent != "."; parent = filepath.Dir(parent) {
+		info, err := root.Stat(parent)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			continue
+		case err != nil:
+			return fmt.Errorf("inspect cached metadata parent: %w", err)
+		case !info.IsDir():
+			return fmt.Errorf("cached metadata parent %q is not a directory", parent)
+		default:
+			return nil
+		}
 	}
 	return nil
 }

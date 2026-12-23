@@ -51,6 +51,34 @@ S3 故障降级场景先执行 `tools python /scripts/cache-outage.py prepare`�
 
 `pypi-large-wheel.py` 使用 #4 中原始的 75,545,685 字节 macOS wheel，验证冷 64 KiB Range、完整流式下载的长度和 SHA-256、热 Range 与 S3 完整对象。该脚本要求该文件尚未缓存。
 
+## 部署后冒烟检查（手动启用）
+
+`production-smoke.py` 从仓库根目录手动运行，要求 Python 3.12+、curl、Go CLI 和连接到 Docker daemon 的 Docker CLI。必须显式指定部署地址，Docker registry 使用同一地址的主机名和端口。目标需要开放 OCI、Go、Gradle 和 Node.js 路由。
+
+```powershell
+python tests/integration/acceptance/production-smoke.py --help
+python tests/integration/acceptance/production-smoke.py --base-url https://mirror.example.com --report smoke.json
+```
+
+- Docker 默认拉取 `library/busybox:1.36.1` 的 `linux/amd64` 镜像，使用服务端默认 OCI 别名。可用 `--container-alias` 和 `--platform` 覆盖，或加 `--large-image` 额外拉取 `library/golang:1.24.2-bookworm`。`--large-image repository:tag` 可指定其他大镜像。Docker 可能重用 daemon 已有的层，验证冷拉取时请使用空的专用 daemon。
+- Go 通过 `/go/default` 下载 `github.com/google/uuid@v1.6.0`，每次使用独立的临时 `GOMODCACHE` 和 `GOPATH`。Go 客户端校验模块和 `go.mod` 的校验值。RegiMux 返回 404 以指示 Go 直接访问默认的已签名校验数据库 `sum.golang.org`，因此运行环境需要允许访问该域名。
+- Gradle 通过 `/dist/gradle` 下载完整的 `gradle-8.7-bin.zip` 和同名 `.sha256` 文件，并将两者与内置的官方 SHA-256 比较。可用 `--gradle-version` 和 `--gradle-sha256` 覆盖。选择其他版本且省略 pin 时，校验值来自该路由代理的官方 `.sha256` 文件。[Gradle 官方校验值](https://gradle.org/release-checksums/)
+- Node.js 通过 `/dist/nodejs` 下载 `v20.19.0` 的 Linux x64 压缩包和对应的 `SHASUMS256.txt`，并核对归档文件的 SHA-256。需要其他版本或路由别名时，用 `--help` 查看选项。
+
+默认同时运行两项检查，每项从开始执行起最多 300 秒，可用 `--jobs` 和 `--timeout` 调整。终端输出每项结果及客户端耗时，Gradle 和 Node.js 还输出各已验证 HTTP 文件的首字节时间（curl `time_starttransfer`）和总传输时间。可选的 JSON 报告记录相同的计时数据和失败详情，任一检查失败都会返回非零退出码。归档文件和 Go 临时缓存随检查清理，已拉取的镜像由当前 Docker daemon 保留。
+
+本地测试仅用回环 HTTP 服务验证文件下载、摘要和计时，用模拟客户端验证 Docker、Go、超时和报告。
+
+```powershell
+python -B tests/integration/acceptance/test-production-smoke.py
+```
+
+## 并发回归和分发回源定位
+
+CI 的 `TestParallelColdAndWarmArtifactAndImagePulls` 使用本地固定的 Go 模块和 OCI 镜像。冷请求验证不同对象可同时回源且每个对象只回源一次。热请求验证返回相同字节、命中缓存且上游计数保持不变。
+
+排查 Gradle 等分发请求时，可按 `operation=dist.fetch` 和 `alias=dist/gradle` 筛选 `dist upstream candidate attempted`。每条日志包含候选源、HTTP 状态、耗时、错误类型及切换原因。状态 `0` 表示没有收到上游 HTTP 状态。失败和切换默认可以在 Warn 日志看到，成功与终止的 404 在 Debug 级别查看。
+
 ## S3 整包清理
 
 先完成 PyPI 客户端验收，生成真实 wheel 标识，再生成清理目录：

@@ -66,6 +66,7 @@ func NewService(deps ServiceDependencies) *Service {
 		client:   deps.Client,
 		factory:  factory,
 		logger:   logger.With("component", "dist"),
+		events:   deps.Events,
 		fills:    fills,
 		now:      now,
 	}

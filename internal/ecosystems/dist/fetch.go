@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	clienthttp "github.com/arcgolabs/clientx/http"
 	"github.com/lyonbrown4d/regimux/internal/config"
@@ -21,9 +22,16 @@ func (s *Service) fetch(ctx context.Context, cfg config.UpstreamConfig, requestR
 	for i, endpoint := range endpoints {
 		requestURL := strings.TrimRight(endpoint, "/") + "/" + strings.TrimLeft(requestRoute.UpstreamTail, "/")
 		hasNext := i+1 < len(endpoints)
-		resp, err := s.fetchURL(ctx, cfg, requestURL, req, hasNext)
+		started := time.Now()
+		resp, status, err := s.fetchURL(ctx, cfg, requestURL, req, hasNext)
+		failover := hasNext && (err != nil || canFallbackDistStatus(resp.status))
+		s.observeUpstreamAttempt(ctx, upstreamCandidateAttempt{
+			route: requestRoute, endpoint: endpoint, method: methodOrGet(req.Method),
+			index: i + 1, count: len(endpoints), status: status, duration: time.Since(started),
+			err: err, failover: failover,
+		})
 		if err == nil {
-			if hasNext && canFallbackDistStatus(resp.status) {
+			if failover {
 				continue
 			}
 			return resp, nil
@@ -45,35 +53,42 @@ func canFallbackDistStatus(status int) bool {
 	}
 }
 
-func (s *Service) fetchURL(ctx context.Context, cfg config.UpstreamConfig, requestURL string, distReq Request, hasNext bool) (*upstreamFetch, error) {
+// fetchURL returns the upstream status separately from the locally selected range status.
+func (s *Service) fetchURL(ctx context.Context, cfg config.UpstreamConfig, requestURL string, distReq Request, hasNext bool) (*upstreamFetch, int, error) {
 	transferCtx, cancel := context.WithCancel(ctx)
 	resp, err := s.fetchDistAttempt(transferCtx, cfg, requestURL, distReq)
 	if err != nil {
 		cancel()
-		return nil, wrapError(err, "send dist upstream request")
+		return nil, 0, wrapError(err, "send dist upstream request")
 	}
 	if hasNext && canFallbackDistStatus(resp.Status) {
 		// Decide failover from the headers before an error body can stall the request.
 		cancel()
-		closeReadCloser(resp.Body, s.logger, "close fallback dist upstream body")
-		return &upstreamFetch{status: resp.Status}, nil
+		s.closeFetchBody(ctx, resp.Body, "close fallback dist upstream body failed")
+		return &upstreamFetch{status: resp.Status}, resp.Status, nil
 	}
 	resp.Body = transfer.CancelOnClose(s.recoverDistHTTP(transferCtx, cfg, requestURL, distReq, resp), cancel)
-	defer func() {
-		if closeErr := resp.Body.Close(); closeErr != nil {
-			s.logger.Warn("close dist upstream response body failed", "error", closeErr)
-		}
-	}()
+	defer s.closeFetchBody(ctx, resp.Body, "close dist upstream response body failed")
 	if resp.Status == http.StatusPartialContent && !transfer.MatchesIfRange(distReq.IfRange, resp.Headers) {
 		distReq.Range, distReq.IfRange = "", ""
-		closeReadCloser(resp.Body, s.logger, "close dist mismatched If-Range response")
+		s.closeFetchBody(ctx, resp.Body, "close dist mismatched If-Range response failed")
 		return s.fetchURL(ctx, cfg, requestURL, distReq, hasNext)
 	}
 	body, err := materializeHTTPBody(resp.Body)
 	if err != nil {
-		return nil, err
+		return nil, resp.Status, err
 	}
-	return selectDistRange(distReq, resp, body)
+	fetched, err := selectDistRange(distReq, resp, body)
+	return fetched, resp.Status, err
+}
+
+func (s *Service) closeFetchBody(ctx context.Context, body io.ReadCloser, message string) {
+	if body == nil || body == http.NoBody {
+		return
+	}
+	if err := body.Close(); err != nil {
+		s.logger.WarnContext(ctx, message, "error_kind", distAttemptReason(0, err))
+	}
 }
 
 func (s *Service) doFetch(ctx context.Context, cfg config.UpstreamConfig, baseURL string, req upstreamhttp.Request) (*upstreamhttp.Response, error) {

@@ -70,7 +70,7 @@ func (s *LocalStore) Get(
 		return nil, nil, err
 	}
 
-	file, err := os.Open(info.Path)
+	file, err := openLocalObject(info.Path)
 	if err != nil {
 		return nil, nil, localOperationError("open", info.Digest, info.Path, err)
 	}
