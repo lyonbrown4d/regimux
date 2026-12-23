@@ -47,20 +47,26 @@ func gradleDistributionLine(body string) int {
 			if strings.HasPrefix(content, "#") || strings.HasPrefix(content, "!") {
 				continue
 			}
-			end := strings.IndexAny(content, " :=\t\f\\")
-			if end < 0 {
-				end = len(content)
-			}
-			if end < len(content) && content[end] == '\\' {
-				// An escaped key could replace the last ordinary definition.
-				found = 0
-			} else if content[:end] == "distributionUrl" {
-				found = line
-			}
+			found = gradleDistributionKeyLine(content, line, found)
 		}
 		continued = (len(physical)-len(strings.TrimRight(physical, `\`)))%2 != 0
 	}
 	return found
+}
+
+func gradleDistributionKeyLine(content string, line, previous int) int {
+	end := strings.IndexAny(content, " :=\t\f\\")
+	if end < 0 {
+		end = len(content)
+	}
+	if end < len(content) && content[end] == '\\' {
+		// An escaped key could replace the last ordinary definition.
+		return 0
+	}
+	if content[:end] == "distributionUrl" {
+		return line
+	}
+	return previous
 }
 
 func gradleDistributionArtifact(source Source, opts ParseOptions, alias, distributionURL string, line int) (Artifact, bool) {

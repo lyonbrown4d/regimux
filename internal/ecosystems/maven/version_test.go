@@ -8,6 +8,7 @@ import (
 
 	"github.com/lyonbrown4d/regimux/internal/config"
 	"github.com/lyonbrown4d/regimux/internal/ecosystems/maven"
+	"github.com/stretchr/testify/assert"
 )
 
 func TestMavenGroupUsesMavenVersionOrdering(t *testing.T) {
@@ -110,17 +111,11 @@ func TestMavenGroupPreservesVersionSpellingsAndTies(t *testing.T) {
 				Release  string   `xml:"versioning>release"`
 				Versions []string `xml:"versioning>versions>version"`
 			}
-			if err := xml.Unmarshal([]byte(responseBody(t, response)), &document); err != nil {
-				t.Fatalf("decode ordered metadata: %v", err)
-			}
+			requireNoError(t, "decode ordered metadata", xml.Unmarshal([]byte(responseBody(t, response)), &document))
 			want := []string{"1.0-1", "01.0.1", "1.0.1", "1.0.1-FINAL"}
-			if !slices.Equal(document.Versions, want) {
-				t.Errorf("versions = %v, want %v", document.Versions, want)
-			}
-			if document.Latest != test.wantLatest || document.Release != test.wantRelease {
-				t.Errorf("latest = %q, release = %q, want %q and %q",
-					document.Latest, document.Release, test.wantLatest, test.wantRelease)
-			}
+			assert.Equal(t, want, document.Versions, "version ordering")
+			assert.Equal(t, test.wantLatest, document.Latest, "latest version spelling")
+			assert.Equal(t, test.wantRelease, document.Release, "release version spelling")
 		})
 	}
 }

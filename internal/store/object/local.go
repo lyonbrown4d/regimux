@@ -70,7 +70,11 @@ func (s *LocalStore) Get(
 		return nil, nil, err
 	}
 
-	file, err := openLocalObject(info.Path)
+	relative, err := filepath.Rel(s.root, info.Path)
+	if err != nil {
+		return nil, nil, localOperationError("resolve", info.Digest, info.Path, err)
+	}
+	file, err := os.OpenInRoot(s.root, relative)
 	if err != nil {
 		return nil, nil, localOperationError("open", info.Digest, info.Path, err)
 	}

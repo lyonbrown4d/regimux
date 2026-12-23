@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -34,7 +35,6 @@ import (
 	"github.com/lyonbrown4d/regimux/internal/store/object"
 	"github.com/lyonbrown4d/regimux/internal/testkit"
 	"github.com/opencontainers/go-digest"
-	"github.com/opencontainers/image-spec/specs-go"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/samber/oops"
 	"github.com/stretchr/testify/require"
@@ -53,7 +53,7 @@ func TestParallelColdAndWarmArtifactAndImagePulls(t *testing.T) {
 		manifest,
 	}
 	blobs := []*parallelPullObject{imageConfig, layer}
-	objects := append(initial, blobs...)
+	objects := slices.Concat(initial, blobs)
 	releaseInitial := holdParallelPullObjects(initial)
 	defer releaseInitial()
 	releaseBlobs := holdParallelPullObjects(blobs)
@@ -274,13 +274,13 @@ func parallelPullImage(t *testing.T) (manifest, imageConfig, layer *parallelPull
 	require.NoError(t, archive.Close())
 	layer = parallelPullOCIObject("", ocispec.MediaTypeImageLayer, tarBody.Bytes())
 	configBody, err := json.Marshal(ocispec.Image{
-		Platform: ocispec.Platform{Architecture: "amd64", OS: "linux"},
-		RootFS:   ocispec.RootFS{Type: "layers", DiffIDs: []digest.Digest{layer.digest}},
+		Architecture: "amd64", OS: "linux",
+		RootFS: ocispec.RootFS{Type: "layers", DiffIDs: []digest.Digest{layer.digest}},
 	})
 	require.NoError(t, err)
 	imageConfig = parallelPullOCIObject("", ocispec.MediaTypeImageConfig, configBody)
 	manifestBody, err := json.Marshal(ocispec.Manifest{
-		Versioned: specs.Versioned{SchemaVersion: 2}, MediaType: ocispec.MediaTypeImageManifest,
+		SchemaVersion: 2, MediaType: ocispec.MediaTypeImageManifest,
 		Config: ocispec.Descriptor{Digest: imageConfig.digest, Size: int64(len(configBody)), MediaType: imageConfig.mediaType},
 		Layers: []ocispec.Descriptor{{Digest: layer.digest, Size: int64(len(layer.body)), MediaType: layer.mediaType}},
 	})

@@ -17,6 +17,8 @@ import (
 	"github.com/lyonbrown4d/regimux/internal/config"
 	"github.com/lyonbrown4d/regimux/internal/ecosystems/dist"
 	"github.com/lyonbrown4d/regimux/internal/events"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 const (
@@ -88,20 +90,22 @@ func TestDistFetchCandidateObservability(t *testing.T) {
 			response, err := service.Get(t.Context(), dist.Request{
 				Alias: "gradle", Tail: distTestTail + "?token=query-secret#fragment-secret", Range: "bytes=0-2",
 			})
-			if test.responseStatus == 0 {
-				if err == nil || response != nil {
-					t.Fatalf("expected exhausted candidates to return an error, got response=%v err=%v", response, err)
-				}
-			} else {
-				requireNoError(t, "fetch distribution", err)
-				body := readResponse(t, response)
-				if response.Status != test.responseStatus || body != "zip" {
-					t.Fatalf("status=%d body=%q, want status=%d body=zip", response.Status, body, test.responseStatus)
-				}
-			}
+			checkDistAttemptResponse(t, response, err, test.responseStatus)
 			capture.check(t, test.steps, test.withMirror)
 		})
 	}
+}
+
+func checkDistAttemptResponse(t *testing.T, response *dist.Response, err error, status int) {
+	t.Helper()
+	if status == 0 {
+		require.Error(t, err, "exhausted candidates must return an error")
+		require.Nil(t, response)
+		return
+	}
+	requireNoError(t, "fetch distribution", err)
+	assert.Equal(t, status, response.Status)
+	assert.Equal(t, "zip", readResponse(t, response))
 }
 
 func TestDistFetchIfRangeRetryCountsAsOneCandidate(t *testing.T) {
@@ -110,17 +114,15 @@ func TestDistFetchIfRangeRetryCountsAsOneCandidate(t *testing.T) {
 	client := &http.Client{Transport: distRoundTripper(func(req *http.Request) (*http.Response, error) {
 		requests++
 		if requests == 1 {
-			if req.Header.Get("If-Range") != `"old"` || req.Header.Get("Range") != "bytes=0-1" {
-				t.Error("initial request lost its range validators")
-			}
+			assert.Equal(t, `"old"`, req.Header.Get("If-Range"))
+			assert.Equal(t, "bytes=0-1", req.Header.Get("Range"))
 			return &http.Response{
 				StatusCode: http.StatusPartialContent, Header: http.Header{"Etag": {`"new"`}},
 				Body: io.NopCloser(iotest.ErrReader(errors.New("mismatched body should not be read"))),
 			}, nil
 		}
-		if req.Header.Get("If-Range") != "" || req.Header.Get("Range") != "" {
-			t.Error("same-candidate retry sent range validators")
-		}
+		assert.Empty(t, req.Header.Get("If-Range"), "same-candidate retry sent If-Range")
+		assert.Empty(t, req.Header.Get("Range"), "same-candidate retry sent Range")
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("zip"))}, nil
 	})}
 	service := dist.NewService(dist.ServiceDependencies{
@@ -153,9 +155,9 @@ func distAttemptClient(t *testing.T, steps []distAttemptStep) *http.Client {
 		step := steps[called]
 		wantHost := []string{distPrimaryHost, distMirrorHost}[called]
 		called++
-		if req.URL.Host != wantHost || req.Header.Get("Authorization") != "Bearer auth-secret" || req.URL.Query().Get("token") != "query-secret" {
-			t.Error("upstream request lost endpoint order, auth, or query")
-		}
+		assert.Equal(t, wantHost, req.URL.Host)
+		assert.Equal(t, "Bearer auth-secret", req.Header.Get("Authorization"))
+		assert.Equal(t, "query-secret", req.URL.Query().Get("token"))
 		if step.wait {
 			<-req.Context().Done()
 			return nil, req.Context().Err()
@@ -218,18 +220,15 @@ func (c *distAttemptCapture) check(t *testing.T, steps []distAttemptStep, withMi
 			Method: http.MethodGet, Path: distTestTail, Status: step.status, Attempts: 1,
 			Duration: request.Duration, Size: -1, Error: step.reason,
 		}
-		if request != wantRequest || request.Duration < 0 {
-			t.Errorf("request event %d = %+v, want %+v and a nonnegative duration", index+1, request, wantRequest)
-		}
+		assert.Equal(t, wantRequest, request, "request event %d", index+1)
+		assert.GreaterOrEqual(t, request.Duration, time.Duration(0), "request event %d", index+1)
 		failoverReason := ""
 		if index+1 < len(steps) {
 			failoverReason = step.reason
 			wantFailover := events.UpstreamFailover{
 				Alias: request.Alias, Operation: request.Operation, Registry: request.Registry, Error: step.reason, HasNext: true,
 			}
-			if got := c.failovers[index]; got != wantFailover {
-				t.Errorf("failover event = %+v, want %+v", got, wantFailover)
-			}
+			assert.Equal(t, wantFailover, c.failovers[index])
 		}
 		checkDistAttemptLog(t, decoder, request, step.level, index+1, withMirror, failoverReason)
 	}

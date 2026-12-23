@@ -79,7 +79,7 @@ func (client *cancelingS3MultipartClient) UploadPart(
 		close(client.partEntered)
 	}
 	<-ctx.Done()
-	return nil, ctx.Err()
+	return nil, fmt.Errorf("upload test part: %w", ctx.Err())
 }
 
 func (client *cancelingS3MultipartClient) AbortMultipartUpload(

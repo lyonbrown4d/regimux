@@ -37,7 +37,7 @@ func (s *Service) fetchDistAttempt(ctx context.Context, cfg config.UpstreamConfi
 			err = errors.Join(err, response.Body.Close())
 		}
 		if !stopped && ctx.Err() == nil {
-			err = distHeaderTimeout{err}
+			err = errors.Join(errDistHeaderTimeout, err)
 		}
 		return nil, wrapError(err, "fetch dist response headers")
 	}

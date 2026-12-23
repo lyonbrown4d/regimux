@@ -15,7 +15,10 @@ func TestDistRangeFallsBackWithoutReadingRetryableErrorBody(t *testing.T) {
 	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", "100")
 		w.WriteHeader(http.StatusServiceUnavailable)
-		w.(http.Flusher).Flush()
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			t.Errorf("flush primary status: %v", err)
+			return
+		}
 		<-r.Context().Done()
 	}))
 	t.Cleanup(primary.Close)

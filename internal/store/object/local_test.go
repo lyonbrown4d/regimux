@@ -99,7 +99,7 @@ func TestLocalStoreDeleteWhileReading(t *testing.T) {
 	digest, _ := putTestObject(ctx, t, store, body)
 	reader, _, err := store.Get(ctx, digest, object.GetOptions{})
 	requireNoError(t, "open object", err)
-	t.Cleanup(func() { _ = reader.Close() })
+	t.Cleanup(func() { requireNoError(t, "close deleted object", reader.Close()) })
 
 	requireNoError(t, "delete open object", store.Delete(ctx, digest))
 	exists, err := store.Exists(ctx, digest)

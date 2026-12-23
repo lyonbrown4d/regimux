@@ -17,6 +17,8 @@ import (
 
 const distFetchOperation = "dist.fetch"
 
+var errDistHeaderTimeout = errors.New("distribution response header timeout")
+
 type upstreamCandidateAttempt struct {
 	route    Route
 	endpoint string
@@ -92,7 +94,7 @@ func distAttemptReason(status int, err error) string {
 		}
 		return ""
 	}
-	if _, timedOut := errors.AsType[distHeaderTimeout](err); timedOut || errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, errDistHeaderTimeout) || errors.Is(err, context.DeadlineExceeded) {
 		return "timeout"
 	}
 	if errors.Is(err, context.Canceled) {
@@ -109,9 +111,3 @@ func distAttemptReason(status int, err error) string {
 	}
 	return "request_failed"
 }
-
-// distHeaderTimeout keeps the original error chain and distinguishes the local
-// header timer from cancellation of the caller's context.
-type distHeaderTimeout struct{ error }
-
-func (e distHeaderTimeout) Unwrap() error { return e.error }
