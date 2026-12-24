@@ -10,34 +10,48 @@ import (
 	clienthttp "github.com/arcgolabs/clientx/http"
 	"github.com/lyonbrown4d/regimux/internal/config"
 	"github.com/lyonbrown4d/regimux/internal/ecosystem"
-	"github.com/lyonbrown4d/regimux/internal/spool"
 	"github.com/lyonbrown4d/regimux/internal/transfer"
 	"github.com/lyonbrown4d/regimux/internal/upstreamhttp"
 )
 
+var errNoGoUpstreamEndpoints = errors.New("no go upstream endpoint is configured")
+
 func (s *Service) fetch(ctx context.Context, cfg config.UpstreamConfig, upstreamAlias string, requestRoute route, method string) (*upstreamFetch, error) {
 	endpoints := ecosystem.UpstreamEndpoints(ctx, s.metadata, ecosystem.Go, upstreamAlias, cfg)
-	var lastErr error
+	lastErr := errNoGoUpstreamEndpoints
+	var primaryMiss upstreamFetch
+	defer func() {
+		closeReadCloser(primaryMiss.body, s.logger, "close unused go proxy primary response body")
+	}()
 	for index, endpoint := range endpoints {
-		resp, err := s.fetchEndpoint(ctx, cfg, endpoint, requestRoute.Tail, method, index+1 < len(endpoints))
-		if err == nil {
-			if index+1 == len(endpoints) || !ecosystem.CanFallbackMirrorStatus(cfg, endpoint, resp.status) {
-				return resp, nil
-			}
-		} else {
+		canSkipFallbackBody := index+1 < len(endpoints) || primaryMiss.status != 0
+		resp, err := s.fetchEndpoint(ctx, cfg, endpoint, requestRoute.Tail, method, canSkipFallbackBody)
+		switch {
+		case err != nil:
 			lastErr = err
+		case !ecosystem.CanFallbackMirrorStatus(cfg, endpoint, resp.status):
+			return resp, nil
+		case isPrimaryMiss(cfg, endpoint, resp.status):
+			closeReadCloser(primaryMiss.body, s.logger, "close superseded go proxy primary response body")
+			primaryMiss = *resp
+		case !canSkipFallbackBody:
+			return resp, nil
+		default:
+			closeReadCloser(resp.body, s.logger, "close unused go proxy mirror response body")
 		}
 		if ctx.Err() != nil {
 			return nil, wrapError(ctx.Err(), "fetch golang upstream")
 		}
 	}
-	if lastErr == nil {
-		lastErr = errors.New("no go upstream endpoint is configured")
+	if primaryMiss.status != 0 {
+		resp := primaryMiss
+		primaryMiss.body = nil
+		return &resp, nil
 	}
 	return nil, wrapError(lastErr, "fetch go proxy upstream")
 }
 
-func (s *Service) fetchEndpoint(ctx context.Context, cfg config.UpstreamConfig, endpoint, tail, method string, hasNext bool) (*upstreamFetch, error) {
+func (s *Service) fetchEndpoint(ctx context.Context, cfg config.UpstreamConfig, endpoint, tail, method string, canSkipFallbackBody bool) (*upstreamFetch, error) {
 	requestURL := strings.TrimRight(endpoint, "/") + "/" + tail
 	headers := http.Header{}
 	headers.Set("User-Agent", "regimux/dev")
@@ -46,50 +60,52 @@ func (s *Service) fetchEndpoint(ctx context.Context, cfg config.UpstreamConfig, 
 	if err != nil {
 		return nil, err
 	}
+	request := upstreamhttp.Request{Method: methodOrGet(method), URL: requestURL, Headers: headers, Auth: cfg.Auth}
 	resp, err := upstreamhttp.OpenStream(ctx, cfg.HTTP.AttemptTimeout, upstreamhttp.DefaultBodyIdleTimeout,
 		func(attemptCtx context.Context) (*upstreamhttp.Response, error) {
-			return upstreamhttp.Do(attemptCtx, client, upstreamhttp.Request{
-				Method: methodOrGet(method), URL: requestURL, Headers: headers, Auth: cfg.Auth,
-			})
+			return upstreamhttp.Do(attemptCtx, client, request)
 		})
 	if err != nil {
 		return nil, wrapError(err, "send golang upstream request")
 	}
-	if hasNext && ecosystem.CanFallbackMirrorStatus(cfg, endpoint, resp.Status) {
+	if canSkipFallbackBody && ecosystem.CanFallbackMirrorStatus(cfg, endpoint, resp.Status) && !isPrimaryMiss(cfg, endpoint, resp.Status) {
 		closeReadCloser(resp.Body, s.logger, "close fallback golang upstream body")
 		return &upstreamFetch{status: resp.Status}, nil
 	}
-	upstreamBody := resp.Body
-	if resp.Status == http.StatusOK {
-		upstreamBody = transfer.HTTPRecovery(ctx, methodOrGet(method), resp.Headers, upstreamBody, "", func(retryCtx context.Context, retryHeaders http.Header) (*transfer.Response, error) {
-			requestHeaders := headers.Clone()
-			mergeHeaders(requestHeaders, retryHeaders)
-			continued, fetchErr := upstreamhttp.OpenStream(retryCtx, cfg.HTTP.AttemptTimeout, upstreamhttp.DefaultBodyIdleTimeout,
-				func(attemptCtx context.Context) (*upstreamhttp.Response, error) {
-					return upstreamhttp.Do(attemptCtx, client, upstreamhttp.Request{
-						Method: methodOrGet(method), URL: requestURL, Headers: requestHeaders, Auth: cfg.Auth,
-					})
-				})
-			if fetchErr != nil {
-				return nil, wrapError(fetchErr, "resume go proxy upstream request")
-			}
-			return &transfer.Response{Status: continued.Status, Headers: continued.Headers, Body: continued.Body, Size: contentLength(continued.Headers)}, nil
-		})
-	}
+	upstreamBody := recoverGoUpstreamBody(ctx, cfg, client, request, resp)
 	defer func() {
 		if closeErr := upstreamBody.Close(); closeErr != nil {
 			s.logger.Warn("close go proxy upstream response body failed", "error", closeErr)
 		}
 	}()
-	materialized, err := materializeHTTPBody(upstreamBody)
+	materialized, err := resp.MaterializeBody(upstreamBody, "regimux-go-upstream-*")
 	if err != nil {
-		return nil, err
+		return nil, wrapError(err, "materialize go proxy upstream body")
 	}
 	return &upstreamFetch{
 		status:  resp.Status,
 		headers: resp.Headers,
 		body:    materialized,
 	}, nil
+}
+
+func recoverGoUpstreamBody(ctx context.Context, cfg config.UpstreamConfig, client clienthttp.Client, request upstreamhttp.Request, resp *upstreamhttp.Response) io.ReadCloser {
+	if resp.Status != http.StatusOK {
+		return resp.Body
+	}
+	return transfer.HTTPRecovery(ctx, request.Method, resp.Headers, resp.Body, "", func(retryCtx context.Context, retryHeaders http.Header) (*transfer.Response, error) {
+		continuedRequest := request
+		continuedRequest.Headers = request.Headers.Clone()
+		mergeHeaders(continuedRequest.Headers, retryHeaders)
+		continued, err := upstreamhttp.OpenStream(retryCtx, cfg.HTTP.AttemptTimeout, upstreamhttp.DefaultBodyIdleTimeout,
+			func(attemptCtx context.Context) (*upstreamhttp.Response, error) {
+				return upstreamhttp.Do(attemptCtx, client, continuedRequest)
+			})
+		if err != nil {
+			return nil, wrapError(err, "resume go proxy upstream request")
+		}
+		return &transfer.Response{Status: continued.Status, Headers: continued.Headers, Body: continued.Body, Size: contentLength(continued.Headers)}, nil
+	})
 }
 
 func mergeHeaders(target, source http.Header) {
@@ -107,10 +123,6 @@ func (s *Service) clientFor(cfg config.UpstreamConfig, baseURL string) (clientht
 	return client, nil
 }
 
-func materializeHTTPBody(body io.ReadCloser) (io.ReadCloser, error) {
-	materialized, err := spool.MaterializeReadCloser(body, "regimux-go-upstream-*")
-	if err != nil {
-		return nil, wrapError(err, "materialize go proxy upstream body")
-	}
-	return materialized, nil
+func isPrimaryMiss(cfg config.UpstreamConfig, endpoint string, status int) bool {
+	return (status == http.StatusNotFound || status == http.StatusGone) && endpoint == strings.TrimRight(strings.TrimSpace(cfg.Registry), "/")
 }

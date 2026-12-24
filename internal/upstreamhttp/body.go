@@ -4,6 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+
+	"github.com/lyonbrown4d/regimux/internal/spool"
 )
 
 var (
@@ -27,4 +30,21 @@ func ReadAllLimited(reader io.Reader, limit int64) ([]byte, error) {
 		return nil, fmt.Errorf("%w: %d bytes", ErrBodyTooLarge, limit)
 	}
 	return body, nil
+}
+
+// MaterializeBody preserves an upstream 401 when its error body cannot be read.
+// The caller still owns the upstream body and must close it.
+func (r *Response) MaterializeBody(body io.ReadCloser, pattern string) (io.ReadCloser, error) {
+	materialized, err := spool.MaterializeReadCloser(body, pattern)
+	if err == nil {
+		return materialized, nil
+	}
+	if r.Status != http.StatusUnauthorized {
+		return nil, fmt.Errorf("spool upstream response: %w", err)
+	}
+
+	r.Headers.Del("Content-Length")
+	r.Headers.Del("Content-Encoding")
+	r.Headers.Del("Content-Range")
+	return http.NoBody, nil
 }

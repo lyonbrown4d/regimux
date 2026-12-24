@@ -20,12 +20,11 @@ func (s *Service) fetch(ctx context.Context, cfg config.UpstreamConfig, upstream
 		requestURL := strings.TrimRight(endpoint, "/") + "/" + strings.TrimLeft(requestRoute.UpstreamTail, "/")
 		requestURL = urlWithQuery(requestURL, requestRoute.Query)
 		resp, err := s.fetchURL(ctx, cfg, endpoint, requestURL, method, requestRoute.MetadataAccept, index+1 < len(endpoints))
-		if err == nil {
-			if index+1 == len(endpoints) || !ecosystem.CanFallbackMirrorStatus(cfg, endpoint, resp.status) {
-				return resp, nil
-			}
-		} else {
+		switch {
+		case err != nil:
 			lastErr = err
+		case index+1 == len(endpoints) || !ecosystem.CanFallbackMirrorStatus(cfg, endpoint, resp.status):
+			return resp, nil
 		}
 		if ctx.Err() != nil {
 			return nil, wrapError(ctx.Err(), "fetch npm upstream")
@@ -44,11 +43,10 @@ func (s *Service) fetchURL(ctx context.Context, cfg config.UpstreamConfig, regis
 	if accept != "" {
 		headers.Set("Accept", accept)
 	}
+	request := upstreamhttp.Request{Method: requestMethod(method), URL: requestURL, Headers: headers, Auth: cfg.Auth}
 	resp, err := upstreamhttp.OpenStream(ctx, cfg.HTTP.AttemptTimeout, upstreamhttp.DefaultBodyIdleTimeout,
 		func(attemptCtx context.Context) (*upstreamhttp.Response, error) {
-			return s.doFetch(attemptCtx, cfg, requestURL, upstreamhttp.Request{
-				Method: requestMethod(method), URL: requestURL, Headers: headers, Auth: cfg.Auth,
-			})
+			return s.doFetch(attemptCtx, cfg, requestURL, request)
 		})
 	if err != nil {
 		return nil, wrapError(err, "send npm upstream request")
@@ -57,30 +55,14 @@ func (s *Service) fetchURL(ctx context.Context, cfg config.UpstreamConfig, regis
 		closeReadCloser(resp.Body, s.logger, "close fallback npm upstream body")
 		return &upstreamFetch{status: resp.Status}, nil
 	}
-	upstreamBody := resp.Body
-	if resp.Status == http.StatusOK {
-		upstreamBody = transfer.HTTPRecovery(ctx, requestMethod(method), resp.Headers, upstreamBody, "", func(retryCtx context.Context, retryHeaders http.Header) (*transfer.Response, error) {
-			requestHeaders := headers.Clone()
-			mergeNPMHeaders(requestHeaders, retryHeaders)
-			continued, fetchErr := upstreamhttp.OpenStream(retryCtx, cfg.HTTP.AttemptTimeout, upstreamhttp.DefaultBodyIdleTimeout,
-				func(attemptCtx context.Context) (*upstreamhttp.Response, error) {
-					return s.doFetch(attemptCtx, cfg, requestURL, upstreamhttp.Request{
-						Method: requestMethod(method), URL: requestURL, Headers: requestHeaders, Auth: cfg.Auth,
-					})
-				})
-			if fetchErr != nil {
-				return nil, wrapError(fetchErr, "resume npm upstream request")
-			}
-			return &transfer.Response{Status: continued.Status, Headers: continued.Headers, Body: continued.Body, Size: contentLength(continued.Headers)}, nil
-		})
-	}
+	upstreamBody := s.recoverNPMUpstreamBody(ctx, cfg, request, resp)
 	defer closeReadCloser(upstreamBody, s.logger, "close npm upstream response body")
-	if accept != "" && resp.Status == http.StatusOK && requestMethod(method) == http.MethodGet {
+	if accept != "" && resp.Status == http.StatusOK && request.Method == http.MethodGet {
 		upstreamBody = io.NopCloser(io.LimitReader(upstreamBody, npmMetadataMaxBytes+1))
 	}
-	materialized, err := materializeBody(upstreamBody)
+	materialized, err := resp.MaterializeBody(upstreamBody, "regimux-npm-upstream-*")
 	if err != nil {
-		return nil, err
+		return nil, wrapError(err, "materialize npm proxy upstream body")
 	}
 	return &upstreamFetch{
 		status:          resp.Status,
@@ -89,6 +71,25 @@ func (s *Service) fetchURL(ctx context.Context, cfg config.UpstreamConfig, regis
 		requestURL:      requestURL,
 		registryBaseURL: registryBaseURL,
 	}, nil
+}
+
+func (s *Service) recoverNPMUpstreamBody(ctx context.Context, cfg config.UpstreamConfig, request upstreamhttp.Request, resp *upstreamhttp.Response) io.ReadCloser {
+	if resp.Status != http.StatusOK {
+		return resp.Body
+	}
+	return transfer.HTTPRecovery(ctx, request.Method, resp.Headers, resp.Body, "", func(retryCtx context.Context, retryHeaders http.Header) (*transfer.Response, error) {
+		continuedRequest := request
+		continuedRequest.Headers = request.Headers.Clone()
+		mergeNPMHeaders(continuedRequest.Headers, retryHeaders)
+		continued, err := upstreamhttp.OpenStream(retryCtx, cfg.HTTP.AttemptTimeout, upstreamhttp.DefaultBodyIdleTimeout,
+			func(attemptCtx context.Context) (*upstreamhttp.Response, error) {
+				return s.doFetch(attemptCtx, cfg, request.URL, continuedRequest)
+			})
+		if err != nil {
+			return nil, wrapError(err, "resume npm upstream request")
+		}
+		return &transfer.Response{Status: continued.Status, Headers: continued.Headers, Body: continued.Body, Size: contentLength(continued.Headers)}, nil
+	})
 }
 
 func mergeNPMHeaders(target, source http.Header) {

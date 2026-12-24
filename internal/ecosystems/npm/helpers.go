@@ -8,18 +8,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/lyonbrown4d/regimux/internal/spool"
 	"github.com/lyonbrown4d/regimux/pkg/distribution"
 	"github.com/samber/oops"
 )
-
-func materializeBody(body io.ReadCloser) (io.ReadCloser, error) {
-	materialized, err := spool.MaterializeReadCloser(body, "regimux-npm-upstream-*")
-	if err != nil {
-		return nil, wrapError(err, "materialize npm proxy upstream body")
-	}
-	return materialized, nil
-}
 
 func cacheHeaders(headers http.Header, size int64) http.Header {
 	out := http.Header{}

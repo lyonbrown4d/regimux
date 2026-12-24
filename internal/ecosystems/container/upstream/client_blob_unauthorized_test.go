@@ -33,19 +33,7 @@ func TestPublicBlobMirrorUnauthorizedContinues(t *testing.T) {
 				writeString(t, w, `{"token":"anonymous-token"}`)
 			}))
 			t.Cleanup(token.Close)
-			denied := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if test.parallel {
-					select {
-					case <-started:
-					case <-r.Context().Done():
-						return
-					}
-				}
-				if test.bearer && r.Header.Get("Authorization") == "" {
-					w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer realm="%s/token"`, token.URL))
-				}
-				w.WriteHeader(http.StatusUnauthorized)
-			}))
+			denied := httptest.NewServer(unauthorizedBlobMirrorHandler(test.parallel, test.bearer, started, token.URL))
 			t.Cleanup(denied.Close)
 			healthy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set(distribution.HeaderDockerContentDigest, wantDigest)
@@ -75,13 +63,30 @@ func TestPublicBlobMirrorUnauthorizedContinues(t *testing.T) {
 			closeBody(t, resp.Body)
 			requireNoError(t, err, "read selected blob")
 			requireEqual(t, string(got), body, "selected blob")
-			if test.parallel {
-				select {
-				case <-canceled:
-				case <-ctx.Done():
-					t.Fatal("winning candidate did not cancel the pending mirror")
-				}
+			if !test.parallel {
+				return
+			}
+			select {
+			case <-canceled:
+			case <-ctx.Done():
+				t.Fatal("winning candidate did not cancel the pending mirror")
 			}
 		})
+	}
+}
+
+func unauthorizedBlobMirrorHandler(parallel, bearer bool, started <-chan struct{}, tokenURL string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if parallel {
+			select {
+			case <-started:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		if bearer && r.Header.Get("Authorization") == "" {
+			w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer realm="%s/token"`, tokenURL))
+		}
+		w.WriteHeader(http.StatusUnauthorized)
 	}
 }

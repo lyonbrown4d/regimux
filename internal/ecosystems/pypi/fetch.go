@@ -3,14 +3,12 @@ package pypi
 import (
 	"context"
 	"errors"
-	"io"
 	"net/http"
 	"strings"
 
 	clienthttp "github.com/arcgolabs/clientx/http"
 	"github.com/lyonbrown4d/regimux/internal/config"
 	"github.com/lyonbrown4d/regimux/internal/ecosystem"
-	"github.com/lyonbrown4d/regimux/internal/spool"
 	"github.com/lyonbrown4d/regimux/internal/upstreamhttp"
 )
 
@@ -82,9 +80,9 @@ func (s *Service) fetchURL(ctx context.Context, cfg config.UpstreamConfig, reque
 		return nil, wrapError(err, "send pypi upstream request")
 	}
 	defer closeReadCloser(resp.Body, s.logger, "close pypi upstream response body")
-	body, err := materializeHTTPBody(resp.Body)
+	body, err := resp.MaterializeBody(resp.Body, "regimux-pypi-upstream-*")
 	if err != nil {
-		return nil, err
+		return nil, wrapError(err, "materialize pypi upstream body")
 	}
 	return &upstreamFetch{
 		status:     resp.Status,
@@ -120,14 +118,6 @@ func (s *Service) clientFor(cfg config.UpstreamConfig, baseURL string) (clientht
 		return nil, wrapError(err, "create pypi upstream client")
 	}
 	return client, nil
-}
-
-func materializeHTTPBody(body io.ReadCloser) (io.ReadCloser, error) {
-	materialized, err := spool.MaterializeReadCloser(body, "regimux-pypi-upstream-*")
-	if err != nil {
-		return nil, wrapError(err, "materialize pypi upstream body")
-	}
-	return materialized, nil
 }
 
 func urlWithQuery(rawURL, rawQuery string) string {

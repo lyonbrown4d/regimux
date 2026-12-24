@@ -3,7 +3,6 @@ package maven
 import (
 	"context"
 	"errors"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -12,7 +11,6 @@ import (
 	"github.com/lyonbrown4d/regimux/internal/clientfactory"
 	"github.com/lyonbrown4d/regimux/internal/config"
 	"github.com/lyonbrown4d/regimux/internal/ecosystem"
-	"github.com/lyonbrown4d/regimux/internal/spool"
 	"github.com/lyonbrown4d/regimux/internal/transfer"
 	"github.com/lyonbrown4d/regimux/internal/upstreamhttp"
 )
@@ -142,9 +140,9 @@ func (s *Service) fetchURL(ctx, parentCtx context.Context, cfg config.UpstreamCo
 		})
 	}
 	defer closeReadCloser(upstreamBody, s.logger, "close maven upstream response body")
-	materialized, err := materializeHTTPBody(upstreamBody)
+	materialized, err := resp.MaterializeBody(upstreamBody, "regimux-maven-upstream-*")
 	if err != nil {
-		return nil, err
+		return nil, wrapError(err, "materialize maven upstream body")
 	}
 	return &upstreamFetch{
 		status:  resp.Status,
@@ -246,14 +244,6 @@ func retryableMavenStatus(status int) bool {
 	default:
 		return status >= http.StatusInternalServerError && status <= 599
 	}
-}
-
-func materializeHTTPBody(body io.ReadCloser) (io.ReadCloser, error) {
-	materialized, err := spool.MaterializeReadCloser(body, "regimux-maven-upstream-*")
-	if err != nil {
-		return nil, wrapError(err, "materialize maven upstream body")
-	}
-	return materialized, nil
 }
 
 func urlWithQuery(rawURL, rawQuery string) string {

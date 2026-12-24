@@ -195,29 +195,31 @@ func metadataAlternatives(candidates []string) []string {
 }
 
 func canFallbackPackageStatus(status int, route Route, cfg config.UpstreamConfig, requestURL string) bool {
-	if route.DirectURL != "" && (status == http.StatusNotFound || status == http.StatusGone) {
-		return false
-	}
-	if status != http.StatusUnauthorized {
+	switch status {
+	case http.StatusNotFound, http.StatusGone:
+		return route.DirectURL == ""
+	case http.StatusUnauthorized:
+		return isAnonymousPackageMirror(route, cfg, requestURL)
+	default:
 		return ecosystem.CanFallbackMirrorStatus(cfg, "", status)
 	}
+}
+
+func isAnonymousPackageMirror(route Route, cfg config.UpstreamConfig, requestURL string) bool {
+	direct := route.DirectURL != ""
 	// A direct artifact link may live outside all configured mirrors.
-	if route.DirectURL != "" && sameOrigin(cfg.Registry, requestURL) {
+	if direct && sameOrigin(cfg.Registry, requestURL) {
 		return false
 	}
-	for _, endpoint := range cfg.Mirrors {
+	return slices.ContainsFunc(cfg.Mirrors, func(endpoint string) bool {
 		if !ecosystem.IsAnonymousMirror(cfg, endpoint) {
-			continue
+			return false
 		}
-		if route.DirectURL != "" {
-			if sameOrigin(endpoint, requestURL) {
-				return true
-			}
-		} else if requestURL == urlWithQuery(strings.TrimRight(endpoint, "/")+"/"+route.UpstreamTail, route.Query) {
-			return true
+		if direct {
+			return sameOrigin(endpoint, requestURL)
 		}
-	}
-	return false
+		return requestURL == urlWithQuery(strings.TrimRight(endpoint, "/")+"/"+route.UpstreamTail, route.Query)
+	})
 }
 
 func packageHeaders(req Request) http.Header {

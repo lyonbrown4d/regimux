@@ -11,7 +11,6 @@ import (
 	clienthttp "github.com/arcgolabs/clientx/http"
 	"github.com/lyonbrown4d/regimux/internal/config"
 	"github.com/lyonbrown4d/regimux/internal/ecosystem"
-	"github.com/lyonbrown4d/regimux/internal/spool"
 	"github.com/lyonbrown4d/regimux/internal/transfer"
 	"github.com/lyonbrown4d/regimux/internal/upstreamhttp"
 )
@@ -20,15 +19,9 @@ func (s *Service) fetch(ctx context.Context, cfg config.UpstreamConfig, requestR
 	endpoints := ecosystem.UpstreamEndpoints(ctx, s.metadata, ecosystem.Dist, requestRoute.Alias, cfg)
 	var lastErr error
 	for i, endpoint := range endpoints {
-		requestURL := strings.TrimRight(endpoint, "/") + "/" + strings.TrimLeft(requestRoute.UpstreamTail, "/")
-		hasNext := i+1 < len(endpoints)
-		started := time.Now()
-		resp, status, err := s.fetchURL(ctx, cfg, endpoint, requestURL, req, hasNext)
-		failover := hasNext && ctx.Err() == nil && (err != nil || ecosystem.CanFallbackMirrorStatus(cfg, endpoint, resp.status))
-		s.observeUpstreamAttempt(ctx, upstreamCandidateAttempt{
+		resp, failover, err := s.fetchCandidate(ctx, cfg, req, upstreamCandidateAttempt{
 			route: requestRoute, endpoint: endpoint, method: methodOrGet(req.Method),
-			index: i + 1, count: len(endpoints), status: status, duration: time.Since(started),
-			err: err, failover: failover,
+			index: i + 1, count: len(endpoints),
 		})
 		if ctx.Err() != nil {
 			if resp != nil {
@@ -36,18 +29,30 @@ func (s *Service) fetch(ctx context.Context, cfg config.UpstreamConfig, requestR
 			}
 			return nil, wrapError(ctx.Err(), "fetch dist upstream")
 		}
-		if err == nil {
-			if failover {
-				continue
-			}
+		switch {
+		case err != nil:
+			lastErr = err
+		case !failover:
 			return resp, nil
 		}
-		lastErr = err
 	}
 	if lastErr == nil {
 		lastErr = errors.New("no dist upstream endpoint is configured")
 	}
 	return nil, wrapError(lastErr, "fetch dist upstream")
+}
+
+func (s *Service) fetchCandidate(ctx context.Context, cfg config.UpstreamConfig, req Request, attempt upstreamCandidateAttempt) (*upstreamFetch, bool, error) {
+	requestURL := strings.TrimRight(attempt.endpoint, "/") + "/" + strings.TrimLeft(attempt.route.UpstreamTail, "/")
+	hasNext := attempt.index < attempt.count
+	started := time.Now()
+	resp, status, err := s.fetchURL(ctx, cfg, attempt.endpoint, requestURL, req, hasNext)
+	attempt.status = status
+	attempt.duration = time.Since(started)
+	attempt.err = err
+	attempt.failover = hasNext && ctx.Err() == nil && (err != nil || ecosystem.CanFallbackMirrorStatus(cfg, attempt.endpoint, resp.status))
+	s.observeUpstreamAttempt(ctx, attempt)
+	return resp, attempt.failover, err
 }
 
 // fetchURL returns the upstream status separately from the locally selected range status.
@@ -71,9 +76,9 @@ func (s *Service) fetchURL(ctx context.Context, cfg config.UpstreamConfig, endpo
 		s.closeFetchBody(ctx, resp.Body, "close dist mismatched If-Range response failed")
 		return s.fetchURL(ctx, cfg, endpoint, requestURL, distReq, hasNext)
 	}
-	body, err := materializeHTTPBody(resp.Body)
+	body, err := resp.MaterializeBody(resp.Body, "regimux-dist-upstream-*")
 	if err != nil {
-		return nil, resp.Status, err
+		return nil, resp.Status, wrapError(err, "materialize dist upstream body")
 	}
 	fetched, err := selectDistRange(distReq, resp, body)
 	return fetched, resp.Status, err
@@ -114,12 +119,4 @@ func (s *Service) clientFor(cfg config.UpstreamConfig, baseURL string) (clientht
 		return nil, wrapError(err, "create dist upstream client")
 	}
 	return client, nil
-}
-
-func materializeHTTPBody(body io.ReadCloser) (io.ReadCloser, error) {
-	materialized, err := spool.MaterializeReadCloser(body, "regimux-dist-upstream-*")
-	if err != nil {
-		return nil, wrapError(err, "materialize dist upstream body")
-	}
-	return materialized, nil
 }
