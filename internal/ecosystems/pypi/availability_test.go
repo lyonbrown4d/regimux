@@ -2,7 +2,9 @@ package pypi_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -238,5 +240,41 @@ func TestPackageHashMismatchIsReportedToReader(t *testing.T) {
 	defer closeBody(t, resp.Body)
 	if _, err := io.ReadAll(resp.Body); err == nil {
 		t.Fatal("hash mismatch was silently accepted")
+	}
+}
+
+func TestDirectPackageFailsOverFromAnonymousMirror(t *testing.T) {
+	const wheel, artifact = "verified wheel", "/packages/demo-1.0-py3-none-any.whl"
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(wheel)))
+	primary := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(primary.Close)
+	denied := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	t.Cleanup(denied.Close)
+	healthy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/simple/demo/":
+			writeResponse(t, w, fmt.Sprintf(`<a href="%s#sha256=%s">demo</a>`, artifact, digest))
+		case artifact:
+			writeResponse(t, w, wheel)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(healthy.Close)
+	_, metadata, objects := newTestServiceWithStores(t.Context(), t, primary.URL, nil)
+	service := pypi.NewService(pypi.ServiceDependencies{
+		Config: config.Config{PyPI: config.DependencyEcosystemConfig{"pypi": {
+			Registry: primary.URL, Mirrors: []string{denied.URL, healthy.URL},
+		}}},
+		Metadata: metadata, Objects: objects,
+	})
+	resp, err := service.Get(t.Context(), pypi.Request{
+		Alias: "pypi", Tail: packageTailFor(t, denied.URL, artifact), Project: "demo", SHA256: digest,
+	})
+	requireNoError(t, "wheel failover", err)
+	if got := readResponse(t, resp); resp.Status != http.StatusOK || got != wheel {
+		t.Fatalf("status=%d body=%q", resp.Status, got)
 	}
 }

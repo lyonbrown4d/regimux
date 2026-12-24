@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/lyonbrown4d/regimux/internal/config"
+	"github.com/lyonbrown4d/regimux/internal/ecosystem"
 	"github.com/lyonbrown4d/regimux/internal/upstreamhttp"
 )
 
@@ -137,7 +138,7 @@ func (s *Service) fetchPackage(ctx context.Context, req Request, route Route, cf
 			s.closePackageFetch(fetched)
 			return nil, wrapError(ctx.Err(), "fetch pypi package")
 		}
-		if err == nil && !retryablePackageStatus(fetched.status) {
+		if err == nil && !canFallbackPackageStatus(fetched.status, route, cfg, urls[i]) {
 			fetched.expectedSHA256 = req.SHA256
 			return fetched, nil
 		}
@@ -193,8 +194,30 @@ func metadataAlternatives(candidates []string) []string {
 	return candidates
 }
 
-func retryablePackageStatus(status int) bool {
-	return status == http.StatusRequestTimeout || status == http.StatusTooManyRequests || status >= http.StatusInternalServerError
+func canFallbackPackageStatus(status int, route Route, cfg config.UpstreamConfig, requestURL string) bool {
+	if route.DirectURL != "" && (status == http.StatusNotFound || status == http.StatusGone) {
+		return false
+	}
+	if status != http.StatusUnauthorized {
+		return ecosystem.CanFallbackMirrorStatus(cfg, "", status)
+	}
+	// A direct artifact link may live outside all configured mirrors.
+	if route.DirectURL != "" && sameOrigin(cfg.Registry, requestURL) {
+		return false
+	}
+	for _, endpoint := range cfg.Mirrors {
+		if !ecosystem.IsAnonymousMirror(cfg, endpoint) {
+			continue
+		}
+		if route.DirectURL != "" {
+			if sameOrigin(endpoint, requestURL) {
+				return true
+			}
+		} else if requestURL == urlWithQuery(strings.TrimRight(endpoint, "/")+"/"+route.UpstreamTail, route.Query) {
+			return true
+		}
+	}
+	return false
 }
 
 func packageHeaders(req Request) http.Header {

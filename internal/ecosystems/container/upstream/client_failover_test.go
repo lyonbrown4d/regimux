@@ -82,6 +82,27 @@ func TestClientGetManifestDoesNotFailOverUnauthorizedMirror(t *testing.T) {
 	requireEqual(t, primaryRequests.Load(), int32(0), "primary requests")
 }
 
+func TestClientGetManifestFailsOverPublicUnauthorizedMirror(t *testing.T) {
+	t.Parallel()
+
+	var deniedRequests, healthyRequests atomic.Int32
+	denied := httptest.NewServer(statusHandler(http.StatusUnauthorized, &deniedRequests))
+	t.Cleanup(denied.Close)
+	healthy := httptest.NewServer(healthyManifestHandler(t, &healthyRequests))
+	t.Cleanup(healthy.Close)
+	client := newTestClient(map[string]upstream.Config{
+		"hub": {Registry: healthy.URL, Mirrors: []string{denied.URL}, MirrorForbiddenPolicy: "public"},
+	})
+
+	resp, err := client.GetManifest(t.Context(), upstream.GetManifestRequest{
+		UpstreamAlias: "hub", Repo: "library/nginx", Reference: "latest",
+	})
+	requireNoError(t, err, "GetManifest")
+	closeBody(t, resp.Body)
+	requireEqual(t, deniedRequests.Load(), int32(1), "denied mirror requests")
+	requireEqual(t, healthyRequests.Load(), int32(1), "healthy registry requests")
+}
+
 func TestClientGetManifestDoesNotFallBackToPrimaryOnForbiddenMirror(t *testing.T) {
 	t.Parallel()
 

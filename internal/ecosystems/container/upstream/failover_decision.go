@@ -16,12 +16,14 @@ func shouldFailover(req failoverRequest, err error) bool {
 	if isMirrorForbidden && mirrorForbiddenErr != nil {
 		return req.allowPublicMirrorForbidden && req.endpointIsMirror && !req.endpointAuthenticated
 	}
+	statusErr, hasStatus := errors.AsType[*upstreamHTTPStatusError](err)
 	authenticatedErr, isAuthenticated := errors.AsType[*authenticatedUpstreamStatusError](err)
 	if isAuthenticated && authenticatedErr != nil {
-		return false
+		// Negotiating an anonymous Bearer token does not make the mirror private.
+		return hasStatus && statusErr.status == http.StatusUnauthorized && shouldFailoverStatus(req, statusErr.status)
 	}
 
-	if statusErr, ok := errors.AsType[*upstreamHTTPStatusError](err); ok {
+	if hasStatus {
 		return shouldFailoverStatus(req, statusErr.status)
 	}
 
@@ -34,9 +36,9 @@ func shouldFailover(req failoverRequest, err error) bool {
 
 func shouldFailoverStatus(req failoverRequest, status int) bool {
 	switch status {
-	case http.StatusBadRequest, http.StatusUnauthorized:
-		return false
-	case http.StatusForbidden:
+	case http.StatusUnauthorized:
+		return req.allowPublicMirrorForbidden && req.endpointIsMirror && !req.endpointAuthenticated
+	case http.StatusBadRequest, http.StatusForbidden:
 		return false
 	case http.StatusNotFound:
 		return shouldFailoverNotFound(req.operation)

@@ -64,7 +64,7 @@ func (s *Service) fetchPhysical(
 			}
 			return nil, wrapError(ctx.Err(), "fetch maven upstream")
 		}
-		if state.remember(resp, err, s.logger) {
+		if state.remember(resp, err, ecosystem.IsAnonymousMirror(cfg, endpoint), s.logger) {
 			continue
 		}
 		return resp, nil
@@ -98,7 +98,8 @@ func (s *Service) fetchEndpoint(
 	s.publishUpstreamRequest(
 		ctx, attempt.route, attempt.endpoint, attempt.method, status, time.Since(started), eventErr,
 	)
-	canFailOver := status == http.StatusNotFound || retryableMavenStatus(status)
+	canFailOver := status == http.StatusNotFound || retryableMavenStatus(status) ||
+		(status == http.StatusUnauthorized && ecosystem.IsAnonymousMirror(cfg, attempt.endpoint))
 	if err != nil || canFailOver {
 		s.publishUpstreamFailover(
 			ctx, attempt.route, attempt.endpoint, attempt.method, status, eventErr, attempt.hasNext,

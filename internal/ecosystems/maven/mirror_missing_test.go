@@ -24,6 +24,7 @@ const mirrorMissingTail = "com/acme/mirror-demo/1.0/mirror-demo-1.0.pom"
 type missingMirrorScenario struct {
 	name       string
 	statuses   []int
+	auth       config.AuthConfig
 	wantStatus int
 	wantCalls  int
 }
@@ -35,7 +36,12 @@ func TestMavenEquivalentMirrorsResolveMissingArtifacts(t *testing.T) {
 		{name: "all mirrors missing", statuses: []int{404, 404}, wantStatus: 404, wantCalls: 2},
 		{name: "missing then unavailable", statuses: []int{404, 503}, wantStatus: 503, wantCalls: 2},
 		{name: "unavailable then missing", statuses: []int{503, 404}, wantStatus: 503, wantCalls: 2},
-		{name: "authentication required", statuses: []int{404, 401, 200}, wantStatus: 401, wantCalls: 2},
+		{name: "anonymous mirror unauthorized", statuses: []int{404, 401, 200}, wantStatus: 200, wantCalls: 3},
+		{name: "primary unauthorized", statuses: []int{401, 200}, wantStatus: 401, wantCalls: 1},
+		{
+			name: "configured credentials rejected", statuses: []int{404, 401, 200},
+			auth: config.AuthConfig{Type: "bearer", Token: "test-token"}, wantStatus: 401, wantCalls: 2,
+		},
 		{name: "permission denied", statuses: []int{404, 403, 200}, wantStatus: 403, wantCalls: 2},
 		{name: "single endpoint missing", statuses: []int{404}, wantStatus: 404, wantCalls: 1},
 	}
@@ -53,6 +59,7 @@ func runMissingMirrorScenario(t *testing.T, test missingMirrorScenario, method s
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	upstream, calls := newMissingMirrorUpstream(t, method, test.statuses)
+	upstream.Auth = test.auth
 	service, metadata := newTestService(ctx, t, map[string]config.DependencyUpstreamConfig{"central": upstream})
 	req := maven.Request{Alias: "central", Tail: mirrorMissingTail, Method: method}
 	resp, err := service.Get(ctx, req)

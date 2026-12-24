@@ -18,7 +18,7 @@ type mavenEndpointResult struct {
 	err       error
 }
 
-func (state *mavenEndpointResult) remember(fetched *upstreamFetch, err error, logger *slog.Logger) bool {
+func (state *mavenEndpointResult) remember(fetched *upstreamFetch, err error, anonymousMirror bool, logger *slog.Logger) bool {
 	if err != nil {
 		state.err = err
 		return true
@@ -27,7 +27,7 @@ func (state *mavenEndpointResult) remember(fetched *upstreamFetch, err error, lo
 	switch {
 	case fetched.status == http.StatusNotFound:
 		previous = &state.missing
-	case retryableMavenStatus(fetched.status):
+	case retryableMavenStatus(fetched.status), fetched.status == http.StatusUnauthorized && anonymousMirror:
 		previous = &state.retryable
 	default:
 		return false

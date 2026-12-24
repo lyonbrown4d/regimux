@@ -18,12 +18,18 @@ import (
 func (s *Service) fetch(ctx context.Context, cfg config.UpstreamConfig, upstreamAlias string, requestRoute route, method string) (*upstreamFetch, error) {
 	endpoints := ecosystem.UpstreamEndpoints(ctx, s.metadata, ecosystem.Go, upstreamAlias, cfg)
 	var lastErr error
-	for _, endpoint := range endpoints {
-		resp, err := s.fetchEndpoint(ctx, cfg, endpoint, requestRoute.Tail, method)
+	for index, endpoint := range endpoints {
+		resp, err := s.fetchEndpoint(ctx, cfg, endpoint, requestRoute.Tail, method, index+1 < len(endpoints))
 		if err == nil {
-			return resp, nil
+			if index+1 == len(endpoints) || !ecosystem.CanFallbackMirrorStatus(cfg, endpoint, resp.status) {
+				return resp, nil
+			}
+		} else {
+			lastErr = err
 		}
-		lastErr = err
+		if ctx.Err() != nil {
+			return nil, wrapError(ctx.Err(), "fetch golang upstream")
+		}
 	}
 	if lastErr == nil {
 		lastErr = errors.New("no go upstream endpoint is configured")
@@ -31,7 +37,7 @@ func (s *Service) fetch(ctx context.Context, cfg config.UpstreamConfig, upstream
 	return nil, wrapError(lastErr, "fetch go proxy upstream")
 }
 
-func (s *Service) fetchEndpoint(ctx context.Context, cfg config.UpstreamConfig, endpoint, tail, method string) (*upstreamFetch, error) {
+func (s *Service) fetchEndpoint(ctx context.Context, cfg config.UpstreamConfig, endpoint, tail, method string, hasNext bool) (*upstreamFetch, error) {
 	requestURL := strings.TrimRight(endpoint, "/") + "/" + tail
 	headers := http.Header{}
 	headers.Set("User-Agent", "regimux/dev")
@@ -40,18 +46,20 @@ func (s *Service) fetchEndpoint(ctx context.Context, cfg config.UpstreamConfig, 
 	if err != nil {
 		return nil, err
 	}
-	attemptCtx, cancel := context.WithCancel(ctx)
-	resp, err := upstreamhttp.Do(attemptCtx, client, upstreamhttp.Request{
-		Method:  methodOrGet(method),
-		URL:     requestURL,
-		Headers: headers,
-		Auth:    cfg.Auth,
-	})
+	resp, err := upstreamhttp.OpenStream(ctx, cfg.HTTP.AttemptTimeout, upstreamhttp.DefaultBodyIdleTimeout,
+		func(attemptCtx context.Context) (*upstreamhttp.Response, error) {
+			return upstreamhttp.Do(attemptCtx, client, upstreamhttp.Request{
+				Method: methodOrGet(method), URL: requestURL, Headers: headers, Auth: cfg.Auth,
+			})
+		})
 	if err != nil {
-		cancel()
-		return nil, wrapError(err, "send go proxy upstream request")
+		return nil, wrapError(err, "send golang upstream request")
 	}
-	upstreamBody := upstreamhttp.WithIdleTimeout(resp.Body, cancel, upstreamhttp.DefaultBodyIdleTimeout)
+	if hasNext && ecosystem.CanFallbackMirrorStatus(cfg, endpoint, resp.Status) {
+		closeReadCloser(resp.Body, s.logger, "close fallback golang upstream body")
+		return &upstreamFetch{status: resp.Status}, nil
+	}
+	upstreamBody := resp.Body
 	if resp.Status == http.StatusOK {
 		upstreamBody = transfer.HTTPRecovery(ctx, methodOrGet(method), resp.Headers, upstreamBody, "", func(retryCtx context.Context, retryHeaders http.Header) (*transfer.Response, error) {
 			requestHeaders := headers.Clone()

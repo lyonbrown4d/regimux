@@ -23,13 +23,19 @@ func (s *Service) fetch(ctx context.Context, cfg config.UpstreamConfig, requestR
 		requestURL := strings.TrimRight(endpoint, "/") + "/" + strings.TrimLeft(requestRoute.UpstreamTail, "/")
 		hasNext := i+1 < len(endpoints)
 		started := time.Now()
-		resp, status, err := s.fetchURL(ctx, cfg, requestURL, req, hasNext)
-		failover := hasNext && (err != nil || canFallbackDistStatus(resp.status))
+		resp, status, err := s.fetchURL(ctx, cfg, endpoint, requestURL, req, hasNext)
+		failover := hasNext && ctx.Err() == nil && (err != nil || ecosystem.CanFallbackMirrorStatus(cfg, endpoint, resp.status))
 		s.observeUpstreamAttempt(ctx, upstreamCandidateAttempt{
 			route: requestRoute, endpoint: endpoint, method: methodOrGet(req.Method),
 			index: i + 1, count: len(endpoints), status: status, duration: time.Since(started),
 			err: err, failover: failover,
 		})
+		if ctx.Err() != nil {
+			if resp != nil {
+				s.closeFetchBody(ctx, resp.body, "close canceled dist upstream response failed")
+			}
+			return nil, wrapError(ctx.Err(), "fetch dist upstream")
+		}
 		if err == nil {
 			if failover {
 				continue
@@ -44,24 +50,15 @@ func (s *Service) fetch(ctx context.Context, cfg config.UpstreamConfig, requestR
 	return nil, wrapError(lastErr, "fetch dist upstream")
 }
 
-func canFallbackDistStatus(status int) bool {
-	switch status {
-	case http.StatusNotFound, http.StatusGone, http.StatusRequestTimeout, http.StatusTooManyRequests:
-		return true
-	default:
-		return status >= http.StatusInternalServerError
-	}
-}
-
 // fetchURL returns the upstream status separately from the locally selected range status.
-func (s *Service) fetchURL(ctx context.Context, cfg config.UpstreamConfig, requestURL string, distReq Request, hasNext bool) (*upstreamFetch, int, error) {
+func (s *Service) fetchURL(ctx context.Context, cfg config.UpstreamConfig, endpoint, requestURL string, distReq Request, hasNext bool) (*upstreamFetch, int, error) {
 	transferCtx, cancel := context.WithCancel(ctx)
 	resp, err := s.fetchDistAttempt(transferCtx, cfg, requestURL, distReq)
 	if err != nil {
 		cancel()
 		return nil, 0, wrapError(err, "send dist upstream request")
 	}
-	if hasNext && canFallbackDistStatus(resp.Status) {
+	if hasNext && ecosystem.CanFallbackMirrorStatus(cfg, endpoint, resp.Status) {
 		// Decide failover from the headers before an error body can stall the request.
 		cancel()
 		s.closeFetchBody(ctx, resp.Body, "close fallback dist upstream body failed")
@@ -72,7 +69,7 @@ func (s *Service) fetchURL(ctx context.Context, cfg config.UpstreamConfig, reque
 	if resp.Status == http.StatusPartialContent && !transfer.MatchesIfRange(distReq.IfRange, resp.Headers) {
 		distReq.Range, distReq.IfRange = "", ""
 		s.closeFetchBody(ctx, resp.Body, "close dist mismatched If-Range response failed")
-		return s.fetchURL(ctx, cfg, requestURL, distReq, hasNext)
+		return s.fetchURL(ctx, cfg, endpoint, requestURL, distReq, hasNext)
 	}
 	body, err := materializeHTTPBody(resp.Body)
 	if err != nil {

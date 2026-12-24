@@ -30,7 +30,7 @@ func (s *Service) fetch(ctx context.Context, cfg config.UpstreamConfig, upstream
 		if lastResponse != nil {
 			closeReadCloser(lastResponse.body, s.logger, "close superseded pypi index response")
 		}
-		if err == nil && !retryablePackageStatus(resp.status) {
+		if err == nil && !ecosystem.CanFallbackMirrorStatus(cfg, endpoint, resp.status) {
 			return resp, nil
 		}
 		lastResponse = resp

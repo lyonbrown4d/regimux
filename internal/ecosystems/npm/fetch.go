@@ -16,14 +16,20 @@ import (
 func (s *Service) fetch(ctx context.Context, cfg config.UpstreamConfig, upstreamAlias string, requestRoute route, method string) (*upstreamFetch, error) {
 	endpoints := ecosystem.UpstreamEndpoints(ctx, s.metadata, ecosystem.NPM, upstreamAlias, cfg)
 	var lastErr error
-	for _, endpoint := range endpoints {
+	for index, endpoint := range endpoints {
 		requestURL := strings.TrimRight(endpoint, "/") + "/" + strings.TrimLeft(requestRoute.UpstreamTail, "/")
 		requestURL = urlWithQuery(requestURL, requestRoute.Query)
-		resp, err := s.fetchURL(ctx, cfg, endpoint, requestURL, method, requestRoute.MetadataAccept)
+		resp, err := s.fetchURL(ctx, cfg, endpoint, requestURL, method, requestRoute.MetadataAccept, index+1 < len(endpoints))
 		if err == nil {
-			return resp, nil
+			if index+1 == len(endpoints) || !ecosystem.CanFallbackMirrorStatus(cfg, endpoint, resp.status) {
+				return resp, nil
+			}
+		} else {
+			lastErr = err
 		}
-		lastErr = err
+		if ctx.Err() != nil {
+			return nil, wrapError(ctx.Err(), "fetch npm upstream")
+		}
 	}
 	if lastErr == nil {
 		lastErr = errors.New("no npm upstream endpoint is configured")
@@ -31,25 +37,27 @@ func (s *Service) fetch(ctx context.Context, cfg config.UpstreamConfig, upstream
 	return nil, wrapError(lastErr, "fetch npm upstream")
 }
 
-func (s *Service) fetchURL(ctx context.Context, cfg config.UpstreamConfig, registryBaseURL, requestURL, method, accept string) (*upstreamFetch, error) {
+func (s *Service) fetchURL(ctx context.Context, cfg config.UpstreamConfig, registryBaseURL, requestURL, method, accept string, hasNext bool) (*upstreamFetch, error) {
 	headers := http.Header{}
 	headers.Set("User-Agent", "regimux/dev")
 	headers.Set("Accept-Encoding", "identity")
 	if accept != "" {
 		headers.Set("Accept", accept)
 	}
-	attemptCtx, cancel := context.WithCancel(ctx)
-	resp, err := s.doFetch(attemptCtx, cfg, requestURL, upstreamhttp.Request{
-		Method:  requestMethod(method),
-		URL:     requestURL,
-		Headers: headers,
-		Auth:    cfg.Auth,
-	})
+	resp, err := upstreamhttp.OpenStream(ctx, cfg.HTTP.AttemptTimeout, upstreamhttp.DefaultBodyIdleTimeout,
+		func(attemptCtx context.Context) (*upstreamhttp.Response, error) {
+			return s.doFetch(attemptCtx, cfg, requestURL, upstreamhttp.Request{
+				Method: requestMethod(method), URL: requestURL, Headers: headers, Auth: cfg.Auth,
+			})
+		})
 	if err != nil {
-		cancel()
 		return nil, wrapError(err, "send npm upstream request")
 	}
-	upstreamBody := upstreamhttp.WithIdleTimeout(resp.Body, cancel, upstreamhttp.DefaultBodyIdleTimeout)
+	if hasNext && ecosystem.CanFallbackMirrorStatus(cfg, registryBaseURL, resp.Status) {
+		closeReadCloser(resp.Body, s.logger, "close fallback npm upstream body")
+		return &upstreamFetch{status: resp.Status}, nil
+	}
+	upstreamBody := resp.Body
 	if resp.Status == http.StatusOK {
 		upstreamBody = transfer.HTTPRecovery(ctx, requestMethod(method), resp.Headers, upstreamBody, "", func(retryCtx context.Context, retryHeaders http.Header) (*transfer.Response, error) {
 			requestHeaders := headers.Clone()
