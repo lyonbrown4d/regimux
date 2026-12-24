@@ -2,6 +2,7 @@ package meta_test
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -56,6 +57,38 @@ func TestSQLStoreRefreshIntentSeparatesAccept(t *testing.T) {
 		t.Fatal("manifest refresh with different Accept was deduplicated")
 	}
 	assertDueRefreshIntentCount(ctx, t, store, now.Add(testRefreshWindow+time.Second), 2)
+}
+
+func TestSQLStoreRefreshIntentAccumulatesConcurrentObservations(t *testing.T) {
+	ctx := t.Context()
+	store := newSQLStore(ctx, t)
+	now := time.Date(2026, 6, 9, 12, 0, 0, 0, time.UTC)
+	record := meta.RefreshIntentRecord{
+		Ecosystem: "npm", Kind: "metadata", Alias: "npmjs", Repository: "demo",
+		Reference: "metadata", Accept: "application/vnd.npm.install-v1+json",
+		Skipped: 2,
+	}
+	first := assertQueuedRefreshIntent(ctx, t, store, record, now)
+	const batches = 16
+	var writes sync.WaitGroup
+	failures := make(chan error, batches)
+	for index := range batches {
+		writes.Go(func() {
+			at := now.Add(time.Duration(index+1) * time.Second)
+			_, _, err := store.QueueRefreshIntent(ctx, record, at, testRefreshWindow)
+			failures <- err
+		})
+	}
+	writes.Wait()
+	close(failures)
+	for err := range failures {
+		requireNoError(t, "queue aggregated refresh observations", err)
+	}
+	due := assertDueRefreshIntentCount(ctx, t, store, first.DueAt, 1).Values()[0]
+	assertRefreshIntentSkipped(t, due, 2+3*batches)
+	if want := now.Add(batches * time.Second); !due.LastSeenAt.Equal(want) {
+		t.Fatalf("last seen = %s, want %s", due.LastSeenAt, want)
+	}
 }
 
 func assertQueuedRefreshIntent(ctx context.Context, t *testing.T, store *meta.SQLStore, record meta.RefreshIntentRecord, at time.Time) *meta.RefreshIntentRecord {

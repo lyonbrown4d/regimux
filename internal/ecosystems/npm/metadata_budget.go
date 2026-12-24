@@ -13,9 +13,9 @@ const (
 	npmMetadataMaxLiteralBytes     = 1 << 10
 )
 
-func checkNPMMetadataShape(body []byte) error {
+func checkNPMMetadataShape(body []byte, maxMarkers int) error {
 	if err := jsonbudget.Check(body, jsonbudget.Limits{
-		MaxStructuralMarkers: npmMetadataMaxStructureMarkers,
+		MaxStructuralMarkers: maxMarkers,
 		MaxDepth:             npmMetadataMaxNestingDepth,
 		MaxStringBytes:       npmMetadataMaxStringBytes,
 		MaxLiteralBytes:      npmMetadataMaxLiteralBytes,

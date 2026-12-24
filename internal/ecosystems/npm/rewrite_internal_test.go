@@ -1,32 +1,10 @@
 package npm
 
 import (
-	"encoding/json"
-	"math"
+	"bytes"
 	"strings"
 	"testing"
 )
-
-func TestEncodedJSONSizeMatchesStandardLibraryEscaping(t *testing.T) {
-	value := map[string]any{
-		`key"\`:                   "quote\" slash\\ controls\b\f\n\r\t\x01 <>& \u2028\u2029 café 🙂",
-		string([]byte{0xff, 'k'}): string([]byte{0xfe, 'v'}),
-		"array":                   []any{nil, true, false, float64(1.25), float64(1e100), math.Copysign(0, -1), float64(1e-7)},
-		"nil-array":               []any(nil),
-		"nil-object":              map[string]any(nil),
-	}
-	want, err := json.Marshal(value)
-	if err != nil {
-		t.Fatalf("marshal fixture: %v", err)
-	}
-	got, err := encodedJSONSize(value)
-	if err != nil {
-		t.Fatalf("measure fixture: %v", err)
-	}
-	if got != int64(len(want)) {
-		t.Fatalf("encoded JSON size = %d, json.Marshal length = %d, encoded=%s", got, len(want), want)
-	}
-}
 
 func TestRewriteMetadataUsesExactOutputSizeLimit(t *testing.T) {
 	body := []byte(`{"versions":{"1.0.0":{"dist":{"tarball":"https://registry.npmjs.org/demo/-/demo-1.0.0.tgz"}}}}`)
@@ -72,4 +50,18 @@ func TestRewriteMetadataStopsCumulativeTarballGrowth(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "exceeds body limit") {
 		t.Fatalf("cumulative growth error = %v", err)
 	}
+}
+
+func rewriteMetadata(body []byte, proxyBase, registryBase, metadataURL string) ([]byte, bool, error) {
+	return rewriteMetadataWithLimit(body, proxyBase, registryBase, metadataURL, npmMetadataMaxBytes)
+}
+
+func rewriteMetadataWithLimit(body []byte, proxyBase, registryBase, metadataURL string, limit int64) ([]byte, bool, error) {
+	var output bytes.Buffer
+	rewrite := metadataRewrite{
+		body: body, output: &output, proxyBase: proxyBase, registryBase: registryBase, metadataURL: metadataURL,
+		budget: limit, growthBudget: limit,
+	}
+	changed, err := rewrite.run()
+	return output.Bytes(), changed, err
 }

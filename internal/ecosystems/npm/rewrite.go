@@ -1,98 +1,185 @@
 package npm
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/url"
 	"strings"
 
 	"github.com/samber/oops"
 )
 
-func rewriteMetadata(body []byte, proxyBase, registryBaseURL, metadataURL string) ([]byte, bool, error) {
-	return rewriteMetadataWithLimit(body, proxyBase, registryBaseURL, metadataURL, npmMetadataMaxBytes)
+var errMetadataOutputLimit = errors.New("rewritten npm metadata exceeds body limit")
+
+type metadataRewrite struct {
+	body         []byte
+	output       io.Writer
+	proxyBase    string
+	registryBase string
+	metadataURL  string
+	budget       int64
+	growthBudget int64
+	copied       int
 }
 
-func rewriteMetadataWithLimit(body []byte, proxyBase, registryBaseURL, metadataURL string, maxBytes int64) ([]byte, bool, error) {
-	if err := checkNPMMetadataShape(body); err != nil {
-		return nil, false, oops.In("npm").Wrapf(err, "validate npm metadata structure")
+func (m *metadataRewrite) run() (bool, error) {
+	// The body is already size-limited. Allocate decoded objects only after
+	// applying the marker budget to each field or version.
+	if err := checkNPMMetadataShape(m.body, len(m.body)); err != nil {
+		return false, oops.In("npm").Wrapf(err, "validate npm metadata structure")
 	}
-	var doc map[string]any
-	if err := json.Unmarshal(body, &doc); err != nil {
-		return nil, false, oops.In("npm").Wrapf(err, "decode npm metadata")
+	if bytes.Equal(bytes.TrimSpace(m.body), []byte("null")) {
+		return false, m.write(m.body)
 	}
-	return rewriteMetadataDocument(body, doc, proxyBase, registryBaseURL, metadataURL, maxBytes)
+	decoder := json.NewDecoder(bytes.NewReader(m.body))
+	opening, err := readMetadataToken(decoder)
+	if err != nil {
+		return false, err
+	}
+	if opening != json.Delim('{') {
+		return false, errors.New("npm metadata must be a JSON object")
+	}
+	for decoder.More() {
+		if err := m.rewriteField(decoder); err != nil {
+			return false, err
+		}
+	}
+	return m.copied > 0, m.write(m.body[m.copied:])
 }
 
-func rewriteMetadataDocument(body []byte, doc map[string]any, proxyBase, registryBaseURL, metadataURL string, maxBytes int64) ([]byte, bool, error) {
-	versions, ok := doc["versions"].(map[string]any)
-	if !ok {
-		return body, false, nil
+func (m *metadataRewrite) rewriteField(decoder *json.Decoder) error {
+	field, err := readMetadataToken(decoder)
+	if err != nil {
+		return err
 	}
-	changed := false
-	growthBudget := maxBytes
-	for _, versionValue := range versions {
-		versionChanged, err := rewriteVersionTarball(versionValue, proxyBase, registryBaseURL, metadataURL, &growthBudget)
+	remaining := bytes.TrimLeft(m.body[decoder.InputOffset():], " \t\r\n:")
+	if field == "versions" && remaining[0] == '{' {
+		return m.rewriteVersions(decoder)
+	}
+	_, err = readMetadataValue(decoder)
+	return err
+}
+
+func (m *metadataRewrite) rewriteVersions(decoder *json.Decoder) error {
+	if _, err := readMetadataToken(decoder); err != nil {
+		return err
+	}
+	for decoder.More() {
+		if _, err := readMetadataToken(decoder); err != nil {
+			return err
+		}
+		raw, err := readMetadataValue(decoder)
 		if err != nil {
-			return nil, false, err
+			return err
 		}
-		if versionChanged {
-			changed = true
+		if err := m.writeVersion(raw, int(decoder.InputOffset())); err != nil {
+			return err
 		}
 	}
-	if !changed {
-		return body, false, nil
-	}
-	outputSize, err := encodedJSONSize(doc)
-	if err != nil {
-		return nil, false, oops.In("npm").Wrapf(err, "measure rewritten npm metadata")
-	}
-	if outputSize > maxBytes {
-		return nil, false, errors.New("rewritten npm metadata exceeds body limit")
-	}
-	rewritten, err := json.Marshal(doc)
-	if err != nil {
-		return nil, false, oops.In("npm").Wrapf(err, "encode npm metadata")
-	}
-	return rewritten, true, nil
+	_, err := readMetadataToken(decoder)
+	return err
 }
 
-func rewriteVersionTarball(
-	versionValue any,
-	proxyBase string,
-	registryBaseURL string,
-	metadataURL string,
-	growthBudget *int64,
-) (bool, error) {
-	version, ok := versionValue.(map[string]any)
-	if !ok {
-		return false, nil
+func (m *metadataRewrite) writeVersion(raw json.RawMessage, end int) error {
+	replacement, err := m.rewriteVersion(raw)
+	if err != nil || replacement == nil {
+		return err
 	}
-	dist, ok := version["dist"].(map[string]any)
-	if !ok {
-		return false, nil
+	if err := m.write(m.body[m.copied : end-len(raw)]); err != nil {
+		return err
 	}
-	tarball, ok := dist["tarball"].(string)
-	if !ok || strings.TrimSpace(tarball) == "" {
-		return false, nil
+	if err := m.write(replacement); err != nil {
+		return err
 	}
-	localLength, ok := localTarballURLLength(tarball, proxyBase, registryBaseURL, metadataURL)
-	if !ok {
-		return false, nil
+	m.copied = end
+	return nil
+}
+
+func readMetadataToken(decoder *json.Decoder) (json.Token, error) {
+	token, err := decoder.Token()
+	return token, wrapError(err, "read npm metadata token")
+}
+
+func readMetadataValue(decoder *json.Decoder) (json.RawMessage, error) {
+	var raw json.RawMessage
+	if err := decoder.Decode(&raw); err != nil {
+		return nil, wrapError(err, "read npm metadata field")
 	}
-	growth := localLength - int64(len(tarball))
-	if growth > *growthBudget {
-		return false, errors.New("rewritten npm metadata exceeds body limit")
+	if err := checkNPMMetadataShape(raw, npmMetadataMaxStructureMarkers); err != nil {
+		return nil, oops.In("npm").Wrapf(err, "validate npm metadata field structure")
 	}
-	local, ok := localTarballURL(tarball, proxyBase, registryBaseURL, metadataURL)
-	if !ok {
-		return false, nil
+	return raw, nil
+}
+
+func (m *metadataRewrite) write(data []byte) error {
+	if int64(len(data)) > m.budget {
+		return errMetadataOutputLimit
 	}
-	if growth > 0 {
-		*growthBudget -= growth
+	m.budget -= int64(len(data))
+	_, err := m.output.Write(data)
+	return wrapError(err, "write npm metadata")
+}
+
+func (m *metadataRewrite) rewriteVersion(raw json.RawMessage) ([]byte, error) {
+	version, err := metadataObject(raw)
+	if err != nil {
+		return nil, err
+	}
+	dist, err := metadataObject(version["dist"])
+	if err != nil {
+		return nil, err
+	}
+	tarball := dist["tarball"]
+	if len(tarball) == 0 || tarball[0] != '"' {
+		return nil, nil
+	}
+	local, err := m.rewriteTarball(tarball)
+	if err != nil || local == nil {
+		return nil, err
 	}
 	dist["tarball"] = local
-	return true, nil
+	version["dist"], err = json.Marshal(dist)
+	if err != nil {
+		return nil, wrapError(err, "encode npm distribution metadata")
+	}
+	encoded, err := json.Marshal(version)
+	return encoded, wrapError(err, "encode npm version metadata")
+}
+
+func metadataObject(raw json.RawMessage) (map[string]json.RawMessage, error) {
+	if len(raw) == 0 || raw[0] != '{' {
+		return map[string]json.RawMessage{}, nil
+	}
+	var object map[string]json.RawMessage
+	err := json.Unmarshal(raw, &object)
+	return object, wrapError(err, "decode npm metadata object")
+}
+
+func (m *metadataRewrite) rewriteTarball(raw json.RawMessage) (json.RawMessage, error) {
+	var tarball string
+	if err := json.Unmarshal(raw, &tarball); err != nil {
+		return nil, wrapError(err, "decode npm metadata tarball")
+	}
+	if strings.TrimSpace(tarball) == "" {
+		return nil, nil
+	}
+	length, ok := localTarballURLLength(tarball, m.proxyBase, m.registryBase, m.metadataURL)
+	if !ok {
+		return nil, nil
+	}
+	growth := max(0, length-int64(len(tarball)))
+	if growth > m.growthBudget {
+		return nil, errMetadataOutputLimit
+	}
+	m.growthBudget -= growth
+	local, ok := localTarballURL(tarball, m.proxyBase, m.registryBase, m.metadataURL)
+	if !ok {
+		return nil, nil
+	}
+	encoded, err := json.Marshal(local)
+	return encoded, wrapError(err, "encode npm metadata tarball")
 }
 
 func localTarballURL(tarballURL, proxyBase, registryBaseURL, metadataURL string) (string, bool) {

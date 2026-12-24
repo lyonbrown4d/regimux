@@ -169,6 +169,9 @@ func (s *Service) responseFromFetchError(req Request, requestRoute route, cached
 
 func (s *Service) responseFromStored(req Request, requestRoute route, stored storedResponse, cacheStatus string) (*Response, error) {
 	headers := cacheHeaders(stored.headers, stored.size)
+	if requestRoute.Kind == routeMetadata {
+		varyOnAccept(headers)
+	}
 	headers.Set(headerMirrorCache, cacheStatus)
 	body := stored.body
 	if requestMethod(req.Method) == http.MethodHead && body != nil {
@@ -189,6 +192,9 @@ func (s *Service) responseFromStored(req Request, requestRoute route, stored sto
 
 func (s *Service) responseFromUpstream(req Request, requestRoute route, fetched *upstreamFetch) *Response {
 	headers := cacheHeaders(fetched.headers, -1)
+	if requestRoute.Kind == routeMetadata {
+		varyOnAccept(headers)
+	}
 	headers.Set(headerMirrorCache, cacheMiss)
 	body := fetched.body
 	if requestMethod(req.Method) == http.MethodHead && body != nil {

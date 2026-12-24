@@ -24,8 +24,9 @@ const (
 	cacheMiss          = artifactcache.CacheMiss
 	cacheStale         = artifactcache.CacheStale
 
-	metadataRef  = "metadata"
-	tarballMedia = "application/octet-stream"
+	metadataRef        = "metadata"
+	compactMetadataRef = "metadata:install-v1"
+	tarballMedia       = "application/octet-stream"
 
 	routeMetadata = "metadata"
 	routeTarball  = "tarball"
@@ -58,12 +59,14 @@ type Service struct {
 	metadataSlots chan struct{}
 	now           func() time.Time
 	events        events.Bus
+	warmPulls     *warmPullQueue
 }
 
 type Request struct {
 	Alias          string
 	Tail           string
 	Method         string
+	Accept         string
 	ProxyBaseURL   string
 	Query          string
 	SkipPullRecord bool
@@ -84,14 +87,15 @@ type Upstream struct {
 }
 
 type route struct {
-	Alias        string
-	Tail         string
-	UpstreamTail string
-	Package      string
-	Reference    string
-	Kind         string
-	Query        string
-	MetadataTTL  time.Duration
+	Alias          string
+	Tail           string
+	UpstreamTail   string
+	Package        string
+	Reference      string
+	Kind           string
+	Query          string
+	MetadataTTL    time.Duration
+	MetadataAccept string
 }
 
 type upstreamFetch struct {

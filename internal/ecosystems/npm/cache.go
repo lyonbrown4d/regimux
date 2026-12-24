@@ -80,9 +80,13 @@ func (s *Service) store(ctx context.Context, requestRoute route, fetched *upstre
 }
 
 func artifactKey(requestRoute route) artifactcache.Key {
+	reference := requestRoute.Reference
+	if requestRoute.Kind == routeMetadata && requestRoute.MetadataAccept == installV1MediaType {
+		reference = compactMetadataRef
+	}
 	return artifactcache.Key{
 		Alias:      requestRoute.Alias,
 		Repository: requestRoute.Package,
-		Reference:  requestRoute.Reference,
+		Reference:  reference,
 	}
 }

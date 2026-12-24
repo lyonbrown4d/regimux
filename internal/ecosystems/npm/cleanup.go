@@ -18,7 +18,7 @@ func (r *runtimeAdapter) PlanCacheCleanup(ctx context.Context, inventory ecosyst
 }
 
 func npmCleanupGroupKey(repository, reference string) string {
-	if reference == metadataRef {
+	if reference == metadataRef || reference == compactMetadataRef {
 		return repository + "\x00catalog"
 	}
 	if tarball, ok := strings.CutPrefix(reference, "tarball:"); ok {

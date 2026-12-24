@@ -16,11 +16,24 @@ func (s *Service) recordPull(ctx context.Context, req Request, requestRoute rout
 		return
 	}
 	key := npmPullKey(requestRoute)
-	if s.metadata != nil {
+	queued := s.queueWarmPull(req, requestRoute, key, resp.Cache)
+	if s.metadata != nil && !queued {
 		s.recordPullKey(ctx, key, resp.Cache == cacheMiss)
 	}
 	s.publishDependencyPulled(ctx, requestRoute, resp)
-	s.publishArtifactPulled(ctx, requestRoute, resp)
+	if !queued {
+		s.publishArtifactPulled(ctx, requestRoute, resp)
+	}
+}
+
+func (s *Service) queueWarmPull(req Request, requestRoute route, key meta.PullKey, status string) bool {
+	if s.warmPulls == nil || requestRoute.Kind != routeMetadata || requestMethod(req.Method) != http.MethodGet {
+		return false
+	}
+	if status != cacheHit && status != cacheStale {
+		return false
+	}
+	return s.warmPulls.submit(warmPullKey{pull: key, alias: requestRoute.Alias, accept: requestRoute.MetadataAccept}, s.now())
 }
 
 func (s *Service) shouldRecordPull(req Request, requestRoute route, resp *Response, err error) bool {
@@ -119,6 +132,7 @@ func (s *Service) publishArtifactPulled(ctx context.Context, requestRoute route,
 		Alias:      requestRoute.Alias,
 		Repository: requestRoute.Package,
 		Reference:  requestRoute.Reference,
+		Accept:     requestRoute.MetadataAccept,
 		Status:     resp.Cache,
 	}); err != nil && s.logger != nil {
 		s.logger.DebugContext(ctx, "publish npm proxy artifact pulled event failed", "alias", requestRoute.Alias, "package", requestRoute.Package, "reference", requestRoute.Reference, "error", err)

@@ -102,6 +102,7 @@ func (r *runtimeAdapter) Refresh(ctx context.Context, req ecosystem.RefreshReque
 		Alias:  req.Alias,
 		Tail:   req.Repository,
 		Method: http.MethodGet,
+		Accept: req.Accept,
 	})
 	if err != nil {
 		return err

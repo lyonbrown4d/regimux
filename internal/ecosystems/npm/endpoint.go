@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/arcgolabs/httpx"
 	"github.com/danielgtaylor/huma/v2"
@@ -21,6 +22,7 @@ type input struct {
 	Alias   string         `path:"alias"`
 	Tail    httpx.PathTail `path:"tail"`
 	Range   string         `header:"Range"`
+	Accept  string         `header:"Accept"`
 	IfRange string         `header:"If-Range"`
 }
 
@@ -32,6 +34,7 @@ type output struct {
 	AcceptRanges  string `header:"Accept-Ranges"`
 	ETag          string `header:"ETag"`
 	LastModified  string `header:"Last-Modified"`
+	Vary          string `header:"Vary"`
 	XMirrorCache  string `header:"X-Mirror-Cache"`
 	Body          httpx.ResponseStream
 }
@@ -71,6 +74,7 @@ func (e *Endpoint) dispatch(ctx context.Context, in *input, method string) (*out
 		Alias:  in.Alias,
 		Tail:   in.Tail.String(),
 		Method: method,
+		Accept: in.Accept,
 	})
 	if err != nil {
 		return plainError(statusFromError(err), err.Error()), nil
@@ -108,6 +112,7 @@ func outputFromResponse(ctx context.Context, alias, reference, method string, re
 		AcceptRanges:  resp.Headers.Get("Accept-Ranges"),
 		ETag:          resp.Headers.Get("ETag"),
 		LastModified:  resp.Headers.Get("Last-Modified"),
+		Vary:          strings.Join(resp.Headers.Values("Vary"), ", "),
 		XMirrorCache:  resp.Headers.Get(headerMirrorCache),
 		Body:          streamWithStatus(resp.Status, nil),
 	}

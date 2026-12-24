@@ -1,7 +1,9 @@
 package npm
 
 import (
+	"context"
 	"log/slog"
+	"time"
 
 	"github.com/arcgolabs/dix"
 	"github.com/arcgolabs/httpx"
@@ -30,5 +32,18 @@ var Module = dix.NewModule("npm",
 		),
 		dix.Provider5[*runtimeAdapter, *Service, *ecosystem.EndpointProber, meta.Store, *worker.Pools, *slog.Logger](newRuntimeAdapter, dix.Into[ecosystem.Runtime](dix.Key("npm"), dix.Order(30))),
 		dix.Provider1[*Endpoint, *Service](NewEndpoint, dix.Into[httpx.Endpoint](dix.Key("npm"), dix.Order(30))),
+	),
+	dix.Hooks(
+		dix.OnStart[*Service](
+			func(ctx context.Context, service *Service) error { return service.Start(ctx) },
+			dix.LifecycleName("regimux.npm_pull_history_start"),
+			dix.LifecyclePriority(-20),
+		),
+		dix.OnStop[*Service](
+			func(ctx context.Context, service *Service) error { return service.Close(ctx) },
+			dix.LifecycleName("regimux.npm_pull_history_stop"),
+			dix.LifecyclePriority(-45),
+			dix.LifecycleTimeout(35*time.Second),
+		),
 	),
 )

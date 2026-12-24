@@ -3,6 +3,7 @@ package meta
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -38,6 +39,7 @@ func (s *SQLStore) QueueRefreshIntent(ctx context.Context, record RefreshIntentR
 		at = metadataNow()
 	}
 	now := at.UTC()
+	record.Skipped = max(0, record.Skipped)
 	if window <= 0 {
 		window = 10 * time.Minute
 	}
@@ -47,7 +49,10 @@ func (s *SQLStore) QueueRefreshIntent(ctx context.Context, record RefreshIntentR
 		return nil, false, err
 	}
 	if ok {
-		return s.updateExistingRefreshIntent(ctx, existing, now)
+		updated, updateErr := s.updateExistingRefreshIntent(ctx, existing, now, record.Skipped+1)
+		if !errors.Is(updateErr, ErrNotFound) {
+			return updated, false, updateErr
+		}
 	}
 
 	record.DueAt = now.Add(window)
@@ -59,29 +64,38 @@ func (s *SQLStore) QueueRefreshIntent(ctx context.Context, record RefreshIntentR
 		return nil, false, err
 	}
 	if err := s.refreshIntents.Create(ctx, &row); err != nil {
-		return s.handleRefreshIntentCreateError(ctx, key, now, err)
+		return s.handleRefreshIntentCreateError(ctx, key, now, record.Skipped+1, err)
 	}
 	record.ID = row.ID
 	return &record, true, nil
 }
 
-func (s *SQLStore) updateExistingRefreshIntent(ctx context.Context, record *RefreshIntentRecord, seenAt time.Time) (*RefreshIntentRecord, bool, error) {
-	if record == nil {
-		return nil, false, errors.New("refresh intent record is nil")
+func (s *SQLStore) updateExistingRefreshIntent(
+	ctx context.Context,
+	record *RefreshIntentRecord,
+	seenAt time.Time,
+	occurrences int,
+) (*RefreshIntentRecord, error) {
+	if err := s.addRefreshIntentObservations(ctx, record.Key, seenAt, occurrences); err != nil {
+		return nil, err
 	}
-	record.LastSeenAt = seenAt
-	record.Skipped++
-	record.UpdatedAt = seenAt
-	if err := s.updateRefreshIntentRow(ctx, *record); err != nil {
-		return nil, false, err
-	}
-	return record, false, nil
+	record.Skipped += occurrences
+	record.LastSeenAt = maxTime(record.LastSeenAt, seenAt)
+	record.UpdatedAt = maxTime(record.UpdatedAt, seenAt)
+	return record, nil
 }
 
-func (s *SQLStore) handleRefreshIntentCreateError(ctx context.Context, key RefreshIntentKey, seenAt time.Time, createErr error) (*RefreshIntentRecord, bool, error) {
+func (s *SQLStore) handleRefreshIntentCreateError(
+	ctx context.Context,
+	key RefreshIntentKey,
+	seenAt time.Time,
+	occurrences int,
+	createErr error,
+) (*RefreshIntentRecord, bool, error) {
 	existing, ok, lookupErr := s.RefreshIntent(ctx, key)
 	if lookupErr == nil && ok {
-		return s.updateExistingRefreshIntent(ctx, existing, seenAt)
+		updated, err := s.updateExistingRefreshIntent(ctx, existing, seenAt, occurrences)
+		return updated, false, err
 	}
 	return nil, false, wrapError(createErr, "queue refresh intent metadata")
 }
@@ -124,24 +138,28 @@ func (s *SQLStore) ConsumeDueRefreshIntents(ctx context.Context, at time.Time, l
 	return records, nil
 }
 
-func (s *SQLStore) updateRefreshIntentRow(ctx context.Context, record RefreshIntentRecord) error {
-	row, err := s.mapper.RefreshIntentRecordToRow(record)
-	if err != nil {
-		return err
-	}
-	return patchRowByKey(ctx, s.refreshIntents, sqlRefreshIntentRows.Key, row.Key, "update refresh intent metadata",
-		sqlRefreshIntentRows.Ecosystem.Set(row.Ecosystem),
-		sqlRefreshIntentRows.Kind.Set(row.Kind),
-		sqlRefreshIntentRows.Alias.Set(row.Alias),
-		sqlRefreshIntentRows.Repository.Set(row.Repository),
-		sqlRefreshIntentRows.Reference.Set(row.Reference),
-		sqlRefreshIntentRows.Accept.Set(row.Accept),
-		sqlRefreshIntentRows.DueAt.Set(row.DueAt),
-		sqlRefreshIntentRows.LastSeenAt.Set(row.LastSeenAt),
-		sqlRefreshIntentRows.Skipped.Set(row.Skipped),
-		sqlRefreshIntentRows.CreatedAt.Set(row.CreatedAt),
-		sqlRefreshIntentRows.UpdatedAt.Set(row.UpdatedAt),
+func (s *SQLStore) addRefreshIntentObservations(ctx context.Context, key string, at time.Time, count int) error {
+	dialect := s.db.Dialect()
+	bind := dialect.BindVar
+	statement := fmt.Sprintf(
+		"UPDATE meta_refresh_intents SET skipped = skipped + %s, "+
+			"last_seen_at = CASE WHEN last_seen_at < %s THEN %s ELSE last_seen_at END, "+
+			"updated_at = CASE WHEN updated_at < %s THEN %s ELSE updated_at END WHERE %s = %s",
+		bind(1), bind(2), bind(3), bind(4), bind(5), dialect.QuoteIdent("key"), bind(6),
 	)
+	seen := unixNano(at)
+	result, err := s.db.ExecContext(ctx, statement, count, seen, seen, seen, seen, key)
+	if err != nil {
+		return wrapError(err, "update refresh intent observations")
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return wrapError(err, "count updated refresh intents")
+	}
+	if affected == 0 {
+		return wrapError(ErrNotFound, "update refresh intent observations")
+	}
+	return nil
 }
 
 func (s *SQLStore) deleteRefreshIntentByKey(ctx context.Context, key string) (bool, error) {

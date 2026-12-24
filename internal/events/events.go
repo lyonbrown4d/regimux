@@ -164,13 +164,14 @@ type ContainerPullFill struct {
 func (ContainerPullFill) Name() string { return "container.pull.fill" }
 
 type ArtifactPulled struct {
-	Ecosystem  string
-	Kind       string
-	Alias      string
-	Repository string
-	Reference  string
-	Status     string
-	Accept     string
+	Ecosystem   string
+	Kind        string
+	Alias       string
+	Repository  string
+	Reference   string
+	Status      string
+	Accept      string
+	Occurrences int
 }
 
 func (ArtifactPulled) Name() string { return "artifact.pulled" }

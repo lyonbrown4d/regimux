@@ -31,15 +31,36 @@ func (s *SQLStore) Pull(ctx context.Context, key PullKey) (*PullRecord, bool, er
 }
 
 func (s *SQLStore) RecordPull(ctx context.Context, key PullKey, at time.Time) (*PullRecord, error) {
-	return s.recordPull(ctx, key, at, pullRecordClient)
+	return s.recordPull(ctx, key, singlePullBatch(at), pullRecordClient)
 }
 
 func (s *SQLStore) RecordUpstreamPull(ctx context.Context, key PullKey, at time.Time) (*PullRecord, error) {
-	return s.recordPull(ctx, key, at, pullRecordUpstream)
+	return s.recordPull(ctx, key, singlePullBatch(at), pullRecordUpstream)
 }
 
 func (s *SQLStore) RecordPolicyDeniedPull(ctx context.Context, key PullKey, at time.Time) (*PullRecord, error) {
-	return s.recordPull(ctx, key, at, pullRecordPolicyDenied)
+	return s.recordPull(ctx, key, singlePullBatch(at), pullRecordPolicyDenied)
+}
+
+// ClientPullBatch summarizes successful client pulls for a single key.
+type ClientPullBatch struct {
+	Count   int
+	FirstAt time.Time
+	LastAt  time.Time
+}
+
+// RecordClientPullBatch adds the entire count and refreshes catalog summaries.
+func (s *SQLStore) RecordClientPullBatch(ctx context.Context, key PullKey, batch ClientPullBatch) error {
+	if batch.Count <= 0 || batch.LastAt.Before(batch.FirstAt) {
+		return errorf("invalid client pull batch")
+	}
+	_, err := s.recordPull(ctx, key, batch, pullRecordClient)
+	return err
+}
+
+func singlePullBatch(at time.Time) ClientPullBatch {
+	at = metadataTimestamp(at)
+	return ClientPullBatch{Count: 1, FirstAt: at, LastAt: at}
 }
 
 type pullRecordKind int
@@ -50,21 +71,21 @@ const (
 	pullRecordPolicyDenied
 )
 
-func (s *SQLStore) recordPull(ctx context.Context, key PullKey, at time.Time, kind pullRecordKind) (*PullRecord, error) {
+func (s *SQLStore) recordPull(ctx context.Context, key PullKey, batch ClientPullBatch, kind pullRecordKind) (*PullRecord, error) {
 	key, err := normalizePullKey(key)
 	if err != nil {
 		return nil, err
 	}
-	now := metadataTimestamp(at)
+	now := metadataTimestamp(batch.LastAt)
 	record := PullRecord{
 		Key:        key.String(),
 		Alias:      key.Alias,
 		Repository: key.Repository,
 		Reference:  key.Reference,
-		CreatedAt:  now,
+		CreatedAt:  metadataTimestamp(batch.FirstAt),
 		UpdatedAt:  now,
 	}
-	kindErr := applyPullRecordKind(&record, kind, now)
+	kindErr := applyPullRecordKind(&record, kind, now, int64(batch.Count))
 	if kindErr != nil {
 		return nil, kindErr
 	}
@@ -104,10 +125,10 @@ func (s *SQLStore) pullRowsToRecords(rows rowCollection[pullRow]) (*collectionli
 	return mapRows(rows, s.mapper.PullRowToRecord)
 }
 
-func applyPullRecordKind(record *PullRecord, kind pullRecordKind, now time.Time) error {
+func applyPullRecordKind(record *PullRecord, kind pullRecordKind, now time.Time, count int64) error {
 	switch kind {
 	case pullRecordClient:
-		record.Count++
+		record.Count += count
 		record.LastPullAt = now
 	case pullRecordUpstream:
 		record.LastUpstreamPullAt = now

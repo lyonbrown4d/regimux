@@ -3,6 +3,7 @@ package npm
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 
@@ -18,7 +19,7 @@ func (s *Service) fetch(ctx context.Context, cfg config.UpstreamConfig, upstream
 	for _, endpoint := range endpoints {
 		requestURL := strings.TrimRight(endpoint, "/") + "/" + strings.TrimLeft(requestRoute.UpstreamTail, "/")
 		requestURL = urlWithQuery(requestURL, requestRoute.Query)
-		resp, err := s.fetchURL(ctx, cfg, endpoint, requestURL, method)
+		resp, err := s.fetchURL(ctx, cfg, endpoint, requestURL, method, requestRoute.MetadataAccept)
 		if err == nil {
 			return resp, nil
 		}
@@ -30,10 +31,13 @@ func (s *Service) fetch(ctx context.Context, cfg config.UpstreamConfig, upstream
 	return nil, wrapError(lastErr, "fetch npm upstream")
 }
 
-func (s *Service) fetchURL(ctx context.Context, cfg config.UpstreamConfig, registryBaseURL, requestURL, method string) (*upstreamFetch, error) {
+func (s *Service) fetchURL(ctx context.Context, cfg config.UpstreamConfig, registryBaseURL, requestURL, method, accept string) (*upstreamFetch, error) {
 	headers := http.Header{}
 	headers.Set("User-Agent", "regimux/dev")
 	headers.Set("Accept-Encoding", "identity")
+	if accept != "" {
+		headers.Set("Accept", accept)
+	}
 	attemptCtx, cancel := context.WithCancel(ctx)
 	resp, err := s.doFetch(attemptCtx, cfg, requestURL, upstreamhttp.Request{
 		Method:  requestMethod(method),
@@ -63,6 +67,9 @@ func (s *Service) fetchURL(ctx context.Context, cfg config.UpstreamConfig, regis
 		})
 	}
 	defer closeReadCloser(upstreamBody, s.logger, "close npm upstream response body")
+	if accept != "" && resp.Status == http.StatusOK && requestMethod(method) == http.MethodGet {
+		upstreamBody = io.NopCloser(io.LimitReader(upstreamBody, npmMetadataMaxBytes+1))
+	}
 	materialized, err := materializeBody(upstreamBody)
 	if err != nil {
 		return nil, err

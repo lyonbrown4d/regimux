@@ -42,6 +42,7 @@ func parseRoute(req Request) (route, error) {
 		requestRoute.Kind = routeMetadata
 		requestRoute.Package = pkg
 		requestRoute.Reference = metadataRef
+		requestRoute.MetadataAccept = metadataAccept(req.Accept)
 		requestRoute.UpstreamTail = encodeMetadataTail(pkg)
 		return requestRoute, nil
 	}

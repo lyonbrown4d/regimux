@@ -85,6 +85,7 @@ func refreshIntentRecord(event events.ArtifactPulled) meta.RefreshIntentRecord {
 		Repository: strings.TrimSpace(event.Repository),
 		Reference:  strings.TrimSpace(event.Reference),
 		Accept:     strings.TrimSpace(event.Accept),
+		Skipped:    max(0, event.Occurrences-1),
 	}
 }
 

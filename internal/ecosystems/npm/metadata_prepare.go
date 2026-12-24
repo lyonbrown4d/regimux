@@ -1,6 +1,7 @@
 package npm
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
 	"io"
@@ -28,27 +29,21 @@ func (s *Service) prepareFetched(req Request, requestRoute route, fetched *upstr
 	closeReadCloser(fetched.body, s.logger, "close npm upstream body")
 
 	publicURL := requestPublicURL(s.publicURL, req.ProxyBaseURL)
-	rewritten, changed, err := rewriteMetadata(body,
-		localBase(publicURL, requestRoute.Alias), fetched.registryBaseURL, fetched.requestURL)
+	materialized, changed, err := materializeMetadata(&metadataRewrite{
+		body: body, proxyBase: localBase(publicURL, requestRoute.Alias),
+		registryBase: fetched.registryBaseURL, metadataURL: fetched.requestURL,
+		budget: npmMetadataMaxBytes, growthBudget: npmMetadataMaxBytes,
+	})
 	if err != nil {
-		return nil, err
+		return nil, wrapError(err, "rewrite npm metadata")
 	}
 	headers := fetched.headers.Clone()
 	if headers == nil {
 		headers = make(http.Header)
 	}
 	headers.Set("X-Regimux-Metadata-Format", metadataFormatForPublicURL(publicURL))
-	payload := body
 	if changed {
 		headers.Del("Content-Length")
-		payload = rewritten
-	}
-	if int64(len(payload)) > npmMetadataMaxBytes {
-		return nil, errors.New("rewritten npm metadata exceeds body limit")
-	}
-	materialized, err := materializeMetadataBody(payload)
-	if err != nil {
-		return nil, wrapError(err, "spool rewritten npm metadata")
 	}
 	return &upstreamFetch{
 		status:     fetched.status,
@@ -58,16 +53,22 @@ func (s *Service) prepareFetched(req Request, requestRoute route, fetched *upstr
 	}, nil
 }
 
-func materializeMetadataBody(body []byte) (*spool.TempBody, error) {
+func materializeMetadata(rewrite *metadataRewrite) (*spool.TempBody, bool, error) {
 	tmp, err := spool.NewTempBody("regimux-npm-metadata-*")
 	if err != nil {
-		return nil, fmt.Errorf("create npm metadata spool: %w", err)
+		return nil, false, fmt.Errorf("create npm metadata spool: %w", err)
 	}
-	if _, err := tmp.Write(body); err != nil {
-		return nil, errors.Join(err, tmp.Close())
+	writer := bufio.NewWriter(tmp)
+	rewrite.output = writer
+	changed, err := rewrite.run()
+	if err != nil {
+		return nil, false, errors.Join(err, tmp.Close())
+	}
+	if err := writer.Flush(); err != nil {
+		return nil, false, errors.Join(err, tmp.Close())
 	}
 	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
-		return nil, errors.Join(err, tmp.Close())
+		return nil, false, errors.Join(err, tmp.Close())
 	}
-	return tmp, nil
+	return tmp, changed, nil
 }
