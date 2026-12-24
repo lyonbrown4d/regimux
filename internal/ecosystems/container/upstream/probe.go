@@ -8,10 +8,7 @@ import (
 	"time"
 
 	collectionlist "github.com/arcgolabs/collectionx/list"
-	"github.com/panjf2000/ants/v2"
-
 	"github.com/lyonbrown4d/regimux/internal/ecosystem"
-	"github.com/lyonbrown4d/regimux/internal/worker"
 	"github.com/lyonbrown4d/regimux/pkg/distribution"
 	"go.uber.org/multierr"
 )
@@ -65,7 +62,7 @@ func (c *Client) ProbeAlias(ctx context.Context, alias string) error {
 	if tasks.IsEmpty() {
 		return distribution.ErrNameUnknown.WithDetail("upstream alias has no endpoints")
 	}
-	probeErr := worker.RunAllSettled(ctx, c.probePool(), tasks)
+	probeErr := c.workers.RunIOAllSettledConcurrent(ctx, tasks)
 	flushErr := c.FlushEndpointHealth(ctx)
 	if flushErr != nil && c.logger != nil {
 		c.logger.DebugContext(ctx, "upstream probe health flush incomplete", "alias", alias, "error", flushErr)
@@ -90,16 +87,6 @@ func (c *Client) probeTask(pool *upstreamPool, runtime upstreamRuntime, successe
 		successes.Add(1)
 		return nil
 	}
-}
-
-func (c *Client) probePool() *ants.Pool {
-	if c == nil {
-		return nil
-	}
-	if c.workers == nil {
-		return nil
-	}
-	return c.workers.IOPool()
 }
 
 func (c *Client) probeRuntime(ctx context.Context, pool *upstreamPool, runtime upstreamRuntime) error {

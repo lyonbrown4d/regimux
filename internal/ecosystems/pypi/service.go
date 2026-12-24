@@ -13,6 +13,7 @@ import (
 	"github.com/lyonbrown4d/regimux/internal/config"
 	"github.com/samber/lo"
 	"github.com/samber/oops"
+	"golang.org/x/sync/semaphore"
 )
 
 func NewService(deps ServiceDependencies) *Service {
@@ -42,18 +43,18 @@ func NewService(deps ServiceDependencies) *Service {
 		fills = artifactcache.NewFillTracker()
 	}
 	return &Service{
-		cfg:           deps.Config,
-		cache:         cache,
-		metadata:      deps.Metadata,
-		client:        deps.Client,
-		factory:       factory,
-		logger:        logger.With("component", "pypi"),
-		publicURL:     strings.TrimRight(deps.Config.Server.PublicURL, "/"),
-		fills:         fills,
-		cacheSlots:    make(chan struct{}, 8),
-		metadataSlots: make(chan struct{}, metadataTransformConcurrency),
-		now:           now,
-		events:        deps.Events,
+		cfg:          deps.Config,
+		cache:        cache,
+		metadata:     deps.Metadata,
+		client:       deps.Client,
+		factory:      factory,
+		logger:       logger.With("component", "pypi"),
+		publicURL:    strings.TrimRight(deps.Config.Server.PublicURL, "/"),
+		fills:        fills,
+		cacheSlots:   make(chan struct{}, 8),
+		metadataGate: semaphore.NewWeighted(metadataTransformConcurrency),
+		now:          now,
+		events:       deps.Events,
 	}
 }
 
@@ -183,17 +184,10 @@ func (s *Service) responseFromFetched(ctx context.Context, req Request, requestR
 	if requestRoute.Kind != RouteSimple {
 		return s.responseFromUpstream(req, requestRoute, fetched), nil
 	}
-	release, err := acquireMetadataSlot(ctx, s.metadataSlots)
-	if err != nil {
-		closeReadCloser(fetched.body, s.logger, "close pypi index after admission cancellation")
-		return nil, wrapError(err, "admit pypi index transformation")
-	}
-	defer release()
-	prepared, err := s.prepareFetched(req, requestRoute, fetched)
+	prepared, err := s.prepareAdmittedIndex(ctx, req, requestRoute, fetched)
 	if err != nil {
 		return nil, err
 	}
-	release()
 	return s.responseFromPreparedSimpleIndex(ctx, req, requestRoute, prepared)
 }
 

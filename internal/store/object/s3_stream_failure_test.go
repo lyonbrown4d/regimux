@@ -131,6 +131,26 @@ func TestS3MultipartErrorAbortsAndReleasesSpoolAndAdmission(t *testing.T) {
 	assertS3StreamFilesRemoved(t, tmp)
 }
 
+func TestS3MultipartReturnsBothPartAndAbortFailures(t *testing.T) {
+	source, digest := makeMemoryMultipartSpool(t, testS3PartSize+1)
+	partErr := errors.New("synthetic part failure")
+	abortErr := errors.New("synthetic abort failure")
+	client := &failingMemoryS3Client{
+		fakeS3Client: newFakeS3Client(),
+		failure:      partErr,
+		abortFailure: abortErr,
+	}
+	client.fail.Store(true)
+	store, err := object.NewS3WithClient(client, object.S3Options{
+		Bucket: "failed-abort", PartSize: testS3PartSize,
+	})
+	require.NoError(t, err)
+
+	_, err = store.Put(t.Context(), digest, object.ImmutableFileReader(source), object.PutOptions{})
+	require.ErrorIs(t, err, partErr)
+	require.ErrorIs(t, err, abortErr)
+}
+
 func assertFailedS3StreamClean(t *testing.T, client *fakeS3Client, tmp, digest string) {
 	t.Helper()
 	if _, found := client.object(testS3Key("failed", digest)); found {
@@ -155,8 +175,9 @@ func assertS3StreamFilesRemoved(t *testing.T, tmp string) {
 
 type failingMemoryS3Client struct {
 	*fakeS3Client
-	failure error
-	fail    atomic.Bool
+	failure      error
+	abortFailure error
+	fail         atomic.Bool
 }
 
 func (client *failingMemoryS3Client) UploadPart(
@@ -168,4 +189,15 @@ func (client *failingMemoryS3Client) UploadPart(
 		return nil, fmt.Errorf("write synthetic S3 part: %w", client.failure)
 	}
 	return client.fakeS3Client.UploadPart(ctx, input, opts...)
+}
+
+func (client *failingMemoryS3Client) AbortMultipartUpload(
+	ctx context.Context,
+	input *s3.AbortMultipartUploadInput,
+	opts ...func(*s3.Options),
+) (*s3.AbortMultipartUploadOutput, error) {
+	if client.abortFailure != nil {
+		return nil, fmt.Errorf("abort synthetic S3 upload: %w", client.abortFailure)
+	}
+	return client.fakeS3Client.AbortMultipartUpload(ctx, input, opts...)
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/lyonbrown4d/regimux/internal/spool"
 	"github.com/lyonbrown4d/regimux/internal/store/meta"
 	"github.com/lyonbrown4d/regimux/internal/store/object"
+	"golang.org/x/sync/semaphore"
 )
 
 type failingSimpleIndexObjectStore struct{ object.Store }
@@ -41,28 +42,12 @@ func (failingSimpleIndexObjectStore) Put(context.Context, string, io.Reader, obj
 	return nil, errors.New("object write failed")
 }
 
-func TestAcquireMetadataSlotHonorsCancellationAndRelease(t *testing.T) {
-	slots := make(chan struct{}, 1)
-	release, err := acquireMetadataSlot(context.Background(), slots)
-	if err != nil {
-		t.Fatalf("acquire first slot: %v", err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if _, err := acquireMetadataSlot(ctx, slots); !errors.Is(err, context.Canceled) {
-		t.Fatalf("acquire canceled slot error = %v, want context.Canceled", err)
-	}
-	release()
-	release()
-	if _, err := acquireMetadataSlot(context.Background(), slots); err != nil {
-		t.Fatalf("acquire released slot: %v", err)
-	}
-}
-
 func TestSimpleIndexAdmissionCancellationDoesNotReadBodyAndReleasesSlot(t *testing.T) {
-	slots := make(chan struct{}, metadataTransformConcurrency)
-	releases := fillIndexAdmissionSlots(t, slots)
-	service := &Service{metadataSlots: slots}
+	gate := semaphore.NewWeighted(metadataTransformConcurrency)
+	if err := gate.Acquire(t.Context(), metadataTransformConcurrency); err != nil {
+		t.Fatalf("fill metadata permits: %v", err)
+	}
+	service := &Service{metadataGate: gate}
 	source := &countingIndexReader{reader: strings.NewReader("index")}
 	called := false
 	ctx, cancel := context.WithCancel(context.Background())
@@ -73,10 +58,7 @@ func TestSimpleIndexAdmissionCancellationDoesNotReadBodyAndReleasesSlot(t *testi
 	if source.reads != 0 || called {
 		t.Fatalf("canceled admission read body %d times and called parser %t", source.reads, called)
 	}
-	if got := len(slots); got != metadataTransformConcurrency {
-		t.Fatalf("canceled admission changed occupied slots to %d", got)
-	}
-	releaseMetadataSlots(releases)
+	gate.Release(metadataTransformConcurrency)
 	if !service.withSimpleIndexAdmission(context.Background(), source, func(body []byte) {
 		called = string(body) == "index"
 	}) {
@@ -85,26 +67,11 @@ func TestSimpleIndexAdmissionCancellationDoesNotReadBodyAndReleasesSlot(t *testi
 	if !called || source.reads == 0 {
 		t.Fatalf("successful admission read body %d times and parser result was %t", source.reads, called)
 	}
-	if got := len(slots); got != 0 {
-		t.Fatalf("successful admission retained %d slots", got)
-	}
-}
-
-func fillIndexAdmissionSlots(t *testing.T, slots chan struct{}) []func() {
-	t.Helper()
-	releases := make([]func(), 0, metadataTransformConcurrency)
-	for range metadataTransformConcurrency {
-		release, err := acquireMetadataSlot(t.Context(), slots)
-		if err != nil {
-			t.Fatalf("fill metadata slots: %v", err)
-		}
-		releases = append(releases, release)
-	}
-	return releases
+	assertAdmissionSlotsReleased(t, gate)
 }
 
 func TestSimpleIndexResponseReleasesAdmissionAfterSpooling(t *testing.T) {
-	service := &Service{logger: slog.Default(), metadataSlots: make(chan struct{}, metadataTransformConcurrency)}
+	service := &Service{logger: slog.Default(), metadataGate: semaphore.NewWeighted(metadataTransformConcurrency)}
 	route := Route{Alias: "pypi", Kind: RouteSimple, Repository: "simple/pkg", Reference: "index"}
 	newFetch := func() *upstreamFetch {
 		return &upstreamFetch{
@@ -122,7 +89,7 @@ func TestSimpleIndexResponseReleasesAdmissionAfterSpooling(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second index response: %v", err)
 	}
-	assertAdmissionSlotsReleased(t, len(service.metadataSlots))
+	assertAdmissionSlotsReleased(t, service.metadataGate)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if _, canceledErr := service.responseFromFetched(ctx, Request{}, route, newFetch()); !errors.Is(canceledErr, context.Canceled) {
@@ -140,17 +107,12 @@ func TestSimpleIndexResponseReleasesAdmissionAfterSpooling(t *testing.T) {
 	}
 }
 
-func releaseMetadataSlots(releases []func()) {
-	for _, release := range releases {
-		release()
-	}
-}
-
-func assertAdmissionSlotsReleased(t *testing.T, occupied int) {
+func assertAdmissionSlotsReleased(t *testing.T, gate *semaphore.Weighted) {
 	t.Helper()
-	if occupied != 0 {
-		t.Fatalf("metadata slots retained after spooling = %d, want 0", occupied)
+	if !gate.TryAcquire(metadataTransformConcurrency) {
+		t.Fatal("metadata admission retained permits")
 	}
+	gate.Release(metadataTransformConcurrency)
 }
 
 func assertSimpleIndexResponses(t *testing.T, responses ...*Response) {

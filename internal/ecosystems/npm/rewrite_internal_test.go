@@ -28,27 +28,26 @@ func TestRewriteMetadataStopsCumulativeTarballGrowth(t *testing.T) {
 	const registryBase = "https://registry.npmjs.org"
 	const metadataURL = "https://registry.npmjs.org/demo"
 	proxyBase := "https://cache.example.test/" + strings.Repeat("x", 80)
-	tarballs := []string{
-		"https://registry.npmjs.org/demo/-/demo-1.0.0.tgz",
-		"https://registry.npmjs.org/demo/-/demo-2.0.0.tgz",
-	}
-	growths := make([]int64, 0, len(tarballs))
-	for _, tarball := range tarballs {
-		length, ok := localTarballURLLength(tarball, proxyBase, registryBase, metadataURL)
-		if !ok {
-			t.Fatal("tarball fixture did not resolve")
-		}
-		growth := length - int64(len(tarball))
-		if growth <= 0 {
-			t.Fatalf("fixture tarball did not grow: %d", growth)
-		}
-		growths = append(growths, growth)
-	}
-	budget := max(growths[0], growths[1])
+	budget := int64(len(proxyBase) - len(registryBase))
 	body := []byte(`{"versions":{"1":{"dist":{"tarball":"https://registry.npmjs.org/demo/-/demo-1.0.0.tgz"}},"2":{"dist":{"tarball":"https://registry.npmjs.org/demo/-/demo-2.0.0.tgz"}}}}`)
 	_, _, err := rewriteMetadataWithLimit(body, proxyBase, registryBase, metadataURL, budget)
 	if err == nil || !strings.Contains(err.Error(), "exceeds body limit") {
 		t.Fatalf("cumulative growth error = %v", err)
+	}
+}
+
+func TestRewriteMetadataPreservesRawFieldsAroundVersions(t *testing.T) {
+	const oldTarball = "https://registry.npmjs.org/demo/-/demo-1.0.0.tgz?kind=full#data"
+	const rewrittenTarball = "https://cache.example.test/npm/default/demo/-/demo-1.0.0.tgz?kind=full#data"
+	body := []byte(` {
+  "label": "\ud800", "label": 1e+003,
+  "ver\u0073ions" : { "1.0.0" : {"dist":{"tarball":"` + oldTarball + `"}}, "unchanged" : { "extra": 1e+003 } },
+  "dist-tags" : { "latest" : "1.0.0" }
+} `)
+	want := bytes.Replace(body, []byte(oldTarball), []byte(rewrittenTarball), 1)
+	got, changed, err := rewriteMetadata(body, "https://cache.example.test/npm/default", "https://registry.npmjs.org", "https://registry.npmjs.org/demo")
+	if err != nil || !changed || !bytes.Equal(got, want) {
+		t.Fatalf("rewrite changed=%t error=%v\n got: %s\nwant: %s", changed, err, got, want)
 	}
 }
 

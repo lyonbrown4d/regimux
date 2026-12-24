@@ -10,17 +10,22 @@ import (
 	"github.com/lyonbrown4d/regimux/internal/worker"
 )
 
-func TestPoolsRunIOAllSettledUsesPoolLimit(t *testing.T) {
+func TestIOEntryPointsSharePoolLimit(t *testing.T) {
 	pools := worker.NewPoolsConfig(2, 0, slog.New(slog.DiscardHandler))
 	t.Cleanup(pools.Close)
 
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
 	started := make(chan struct{}, 4)
 	release := make(chan struct{})
-	tasks := blockingTasks(4, started, release)
+	tasks := blockingTasks(2, started, release)
 
-	done := make(chan error, 1)
+	done := make(chan error, 2)
 	go func() {
-		done <- pools.RunIOAllSettled(context.Background(), tasks)
+		done <- pools.RunIOAllSettledConcurrent(ctx, tasks)
+	}()
+	go func() {
+		done <- pools.RunIOFailFast(ctx, tasks)
 	}()
 
 	waitForWorkerTaskStart(t, started)
@@ -31,6 +36,7 @@ func TestPoolsRunIOAllSettledUsesPoolLimit(t *testing.T) {
 	case <-time.After(25 * time.Millisecond):
 	}
 	close(release)
+	waitForWorkerTasks(t, done)
 	waitForWorkerTasks(t, done)
 }
 

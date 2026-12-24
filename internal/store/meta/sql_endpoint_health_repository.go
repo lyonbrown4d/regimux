@@ -5,6 +5,8 @@ import (
 	"errors"
 
 	collectionlist "github.com/arcgolabs/collectionx/list"
+	"github.com/arcgolabs/dbx"
+	"github.com/arcgolabs/dbx/querydsl"
 	"github.com/arcgolabs/dbx/repository"
 )
 
@@ -107,47 +109,34 @@ func (s *SQLStore) upsertEndpointHealthRow(ctx context.Context, row endpointHeal
 		return err
 	}
 	row.ID = id
-	query, err := s.endpointHealthUpsertSQL()
+	assignments, err := s.endpointHealth.Mapper().InsertAssignmentsWithID(ctx, sqlEndpointHealthRows, &row, s.db.IDGenerator())
 	if err != nil {
-		return err
+		return wrapError(err, "map endpoint health snapshot")
 	}
-	_, err = s.db.ExecContext(ctx, query,
-		row.ID,
-		row.Key,
-		row.Alias,
-		row.Registry,
-		row.Repository,
-		row.LatencyEWMA,
-		row.LatencySamples,
-		row.ConsecutiveFailures,
-		row.SuccessCount,
-		row.FailureCount,
-		row.ContentMismatchCount,
-		row.CooldownUntil,
-		row.DegradedUntil,
-		row.LastSuccessAt,
-		row.LastFailureAt,
-		row.LastProbeAt,
-		row.CreatedAt,
-		row.UpdatedAt,
+
+	fields := sqlEndpointHealthRows
+	query := querydsl.InsertInto(fields).ValuesList(assignments)
+	query.OnConflict(fields.Key).DoUpdateSet(
+		fields.Alias.SetExcluded(),
+		fields.Registry.SetExcluded(),
+		fields.Repository.SetExcluded(),
+		fields.LatencyEWMA.SetExcluded(),
+		fields.LatencySamples.SetExcluded(),
+		fields.ConsecutiveFailures.SetExcluded(),
+		fields.SuccessCount.SetExcluded(),
+		fields.FailureCount.SetExcluded(),
+		fields.ContentMismatchCount.SetExcluded(),
+		fields.CooldownUntil.SetExcluded(),
+		fields.DegradedUntil.SetExcluded(),
+		fields.LastSuccessAt.SetExcluded(),
+		fields.LastFailureAt.SetExcluded(),
+		fields.LastProbeAt.SetExcluded(),
+		fields.UpdatedAt.SetExcluded(),
 	)
-	if err != nil {
+	if _, err := dbx.Exec(ctx, s.db, query); err != nil {
 		return wrapError(err, "put endpoint health metadata")
 	}
 	return nil
-}
-
-func (s *SQLStore) endpointHealthUpsertSQL() (string, error) {
-	switch s.driver {
-	case metaDriverMySQL:
-		return mysqlEndpointHealthUpsertSQL, nil
-	case metaDriverPostgres:
-		return postgresEndpointHealthUpsertSQL, nil
-	case metaDriverSQLite:
-		return sqliteEndpointHealthUpsertSQL, nil
-	default:
-		return "", errorf("%w: unsupported metadata store driver %q", ErrInvalidValue, s.driver)
-	}
 }
 
 func (s *SQLStore) updateEndpointHealthRow(ctx context.Context, row endpointHealthRow) error {
@@ -170,63 +159,3 @@ func (s *SQLStore) updateEndpointHealthRow(ctx context.Context, row endpointHeal
 		sqlEndpointHealthRows.UpdatedAt.Set(row.UpdatedAt),
 	)
 }
-
-const mysqlEndpointHealthUpsertSQL = `
-INSERT INTO ` + "`meta_endpoint_health`" + ` (` + "`id`" + `, ` + "`key`" + `, ` + "`alias`" + `, ` + "`registry`" + `, ` + "`repository`" + `, ` + "`latency_ewma`" + `, ` + "`latency_samples`" + `, ` + "`consecutive_failures`" + `, ` + "`success_count`" + `, ` + "`failure_count`" + `, ` + "`content_mismatch_count`" + `, ` + "`cooldown_until`" + `, ` + "`degraded_until`" + `, ` + "`last_success_at`" + `, ` + "`last_failure_at`" + `, ` + "`last_probe_at`" + `, ` + "`created_at`" + `, ` + "`updated_at`" + `)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON DUPLICATE KEY UPDATE
-	` + "`alias`" + ` = VALUES(` + "`alias`" + `),
-	` + "`registry`" + ` = VALUES(` + "`registry`" + `),
-	` + "`repository`" + ` = VALUES(` + "`repository`" + `),
-	` + "`latency_ewma`" + ` = VALUES(` + "`latency_ewma`" + `),
-	` + "`latency_samples`" + ` = VALUES(` + "`latency_samples`" + `),
-	` + "`consecutive_failures`" + ` = VALUES(` + "`consecutive_failures`" + `),
-	` + "`success_count`" + ` = VALUES(` + "`success_count`" + `),
-	` + "`failure_count`" + ` = VALUES(` + "`failure_count`" + `),
-	` + "`content_mismatch_count`" + ` = VALUES(` + "`content_mismatch_count`" + `),
-	` + "`cooldown_until`" + ` = VALUES(` + "`cooldown_until`" + `),
-	` + "`degraded_until`" + ` = VALUES(` + "`degraded_until`" + `),
-	` + "`last_success_at`" + ` = VALUES(` + "`last_success_at`" + `),
-	` + "`last_failure_at`" + ` = VALUES(` + "`last_failure_at`" + `),
-	` + "`last_probe_at`" + ` = VALUES(` + "`last_probe_at`" + `),
-	` + "`updated_at`" + ` = VALUES(` + "`updated_at`" + `)`
-
-const postgresEndpointHealthUpsertSQL = `
-INSERT INTO "meta_endpoint_health" ("id", "key", "alias", "registry", "repository", "latency_ewma", "latency_samples", "consecutive_failures", "success_count", "failure_count", "content_mismatch_count", "cooldown_until", "degraded_until", "last_success_at", "last_failure_at", "last_probe_at", "created_at", "updated_at")
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
-ON CONFLICT ("key") DO UPDATE SET
-	"alias" = EXCLUDED."alias",
-	"registry" = EXCLUDED."registry",
-	"repository" = EXCLUDED."repository",
-	"latency_ewma" = EXCLUDED."latency_ewma",
-	"latency_samples" = EXCLUDED."latency_samples",
-	"consecutive_failures" = EXCLUDED."consecutive_failures",
-	"success_count" = EXCLUDED."success_count",
-	"failure_count" = EXCLUDED."failure_count",
-	"content_mismatch_count" = EXCLUDED."content_mismatch_count",
-	"cooldown_until" = EXCLUDED."cooldown_until",
-	"degraded_until" = EXCLUDED."degraded_until",
-	"last_success_at" = EXCLUDED."last_success_at",
-	"last_failure_at" = EXCLUDED."last_failure_at",
-	"last_probe_at" = EXCLUDED."last_probe_at",
-	"updated_at" = EXCLUDED."updated_at"`
-
-const sqliteEndpointHealthUpsertSQL = `
-INSERT INTO "meta_endpoint_health" ("id", "key", "alias", "registry", "repository", "latency_ewma", "latency_samples", "consecutive_failures", "success_count", "failure_count", "content_mismatch_count", "cooldown_until", "degraded_until", "last_success_at", "last_failure_at", "last_probe_at", "created_at", "updated_at")
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT ("key") DO UPDATE SET
-	"alias" = excluded."alias",
-	"registry" = excluded."registry",
-	"repository" = excluded."repository",
-	"latency_ewma" = excluded."latency_ewma",
-	"latency_samples" = excluded."latency_samples",
-	"consecutive_failures" = excluded."consecutive_failures",
-	"success_count" = excluded."success_count",
-	"failure_count" = excluded."failure_count",
-	"content_mismatch_count" = excluded."content_mismatch_count",
-	"cooldown_until" = excluded."cooldown_until",
-	"degraded_until" = excluded."degraded_until",
-	"last_success_at" = excluded."last_success_at",
-	"last_failure_at" = excluded."last_failure_at",
-	"last_probe_at" = excluded."last_probe_at",
-	"updated_at" = excluded."updated_at"`

@@ -11,29 +11,67 @@ import (
 	"github.com/lyonbrown4d/regimux/internal/store/meta"
 )
 
+type pullTarget struct {
+	alias      string
+	repository string
+	reference  string
+	accept     string
+}
+
+func pullTargetFor(requestRoute route) pullTarget {
+	return pullTarget{
+		alias:      requestRoute.Alias,
+		repository: requestRoute.Package,
+		reference:  requestRoute.Reference,
+		accept:     requestRoute.MetadataAccept,
+	}
+}
+
+func (target pullTarget) key() meta.PullKey {
+	return meta.PullKey{
+		Alias:      ecosystem.ScopedAlias(ecosystem.NPM, target.alias),
+		Repository: target.repository,
+		Reference:  target.reference,
+	}
+}
+
+func (target pullTarget) artifactEvent(status string, occurrences int) events.ArtifactPulled {
+	return events.ArtifactPulled{
+		Ecosystem:   ecosystem.NPM,
+		Kind:        routeMetadata,
+		Alias:       target.alias,
+		Repository:  target.repository,
+		Reference:   target.reference,
+		Accept:      target.accept,
+		Status:      status,
+		Occurrences: occurrences,
+	}
+}
+
 func (s *Service) recordPull(ctx context.Context, req Request, requestRoute route, resp *Response, err error) {
 	if !s.shouldRecordPull(req, requestRoute, resp, err) {
 		return
 	}
-	key := npmPullKey(requestRoute)
-	queued := s.queueWarmPull(req, requestRoute, key, resp.Cache)
+	target := pullTargetFor(requestRoute)
+	metadata := requestRoute.Kind == routeMetadata
+	queued := metadata && s.queueWarmPull(req, target, resp.Cache)
 	if s.metadata != nil && !queued {
-		s.recordPullKey(ctx, key, resp.Cache == cacheMiss)
+		s.recordPullKey(ctx, target.key(), resp.Cache == cacheMiss)
 	}
 	s.publishDependencyPulled(ctx, requestRoute, resp)
-	if !queued {
-		s.publishArtifactPulled(ctx, requestRoute, resp)
+	if metadata && !queued {
+		s.publishArtifactPulled(ctx, target, resp.Cache)
 	}
 }
 
-func (s *Service) queueWarmPull(req Request, requestRoute route, key meta.PullKey, status string) bool {
-	if s.warmPulls == nil || requestRoute.Kind != routeMetadata || requestMethod(req.Method) != http.MethodGet {
+func (s *Service) queueWarmPull(req Request, target pullTarget, status string) bool {
+	if s.warmPulls == nil || requestMethod(req.Method) != http.MethodGet {
 		return false
 	}
 	if status != cacheHit && status != cacheStale {
 		return false
 	}
-	return s.warmPulls.submit(warmPullKey{pull: key, alias: requestRoute.Alias, accept: requestRoute.MetadataAccept}, s.now())
+	return s.warmPulls.submit(target, s.now())
 }
 
 func (s *Service) shouldRecordPull(req Request, requestRoute route, resp *Response, err error) bool {
@@ -44,14 +82,6 @@ func (s *Service) shouldRecordPull(req Request, requestRoute route, resp *Respon
 		cacheable(requestRoute) &&
 		resp.Status >= http.StatusOK &&
 		resp.Status < http.StatusMultipleChoices
-}
-
-func npmPullKey(requestRoute route) meta.PullKey {
-	return meta.PullKey{
-		Alias:      ecosystem.ScopedAlias(ecosystem.NPM, requestRoute.Alias),
-		Repository: requestRoute.Package,
-		Reference:  requestRoute.Reference,
-	}
 }
 
 func (s *Service) recordPullKey(ctx context.Context, key meta.PullKey, upstream bool) {
@@ -93,7 +123,7 @@ func (s *Service) recordPolicyDeniedPull(ctx context.Context, req Request, reque
 		!cacheable(requestRoute) {
 		return
 	}
-	key := npmPullKey(requestRoute)
+	key := pullTargetFor(requestRoute).key()
 	if s.metadata != nil {
 		if _, recordErr := s.metadata.RecordPolicyDeniedPull(ctx, key, s.now()); recordErr != nil && s.logger != nil {
 			s.logger.DebugContext(ctx, "record npm proxy policy denied pull failed", "alias", key.Alias, "package", key.Repository, "reference", key.Reference, "error", recordErr)
@@ -122,19 +152,11 @@ func (s *Service) publishDependencyPullDenied(ctx context.Context, requestRoute 
 	}
 }
 
-func (s *Service) publishArtifactPulled(ctx context.Context, requestRoute route, resp *Response) {
-	if s == nil || s.events == nil || resp == nil || requestRoute.Kind != routeMetadata {
+func (s *Service) publishArtifactPulled(ctx context.Context, target pullTarget, status string) {
+	if s.events == nil {
 		return
 	}
-	if err := events.Publish(ctx, s.events, events.ArtifactPulled{
-		Ecosystem:  ecosystem.NPM,
-		Kind:       routeMetadata,
-		Alias:      requestRoute.Alias,
-		Repository: requestRoute.Package,
-		Reference:  requestRoute.Reference,
-		Accept:     requestRoute.MetadataAccept,
-		Status:     resp.Cache,
-	}); err != nil && s.logger != nil {
-		s.logger.DebugContext(ctx, "publish npm proxy artifact pulled event failed", "alias", requestRoute.Alias, "package", requestRoute.Package, "reference", requestRoute.Reference, "error", err)
+	if err := events.Publish(ctx, s.events, target.artifactEvent(status, 0)); err != nil && s.logger != nil {
+		s.logger.DebugContext(ctx, "publish npm proxy artifact pulled event failed", "alias", target.alias, "package", target.repository, "reference", target.reference, "error", err)
 	}
 }

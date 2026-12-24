@@ -54,8 +54,5 @@ func (s *S3Store) uploadVerified(
 	if verifier.sizeValue() <= s.partSize {
 		return s.uploadSingle(ctx, key, io.NewSectionReader(body, 0, verifier.sizeValue()), verifier, opts)
 	}
-	if (verifier.sizeValue()-1)/s.partSize >= maxS3UploadParts {
-		return nil, fmt.Errorf("S3 multipart upload exceeds %d parts", maxS3UploadParts)
-	}
-	return s.uploadMultipart(ctx, key, body, verifier, opts)
+	return s.uploadMultipart(ctx, key, body, verifier.sizeValue(), opts)
 }

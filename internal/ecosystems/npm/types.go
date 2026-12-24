@@ -13,6 +13,7 @@ import (
 	"github.com/lyonbrown4d/regimux/internal/events"
 	"github.com/lyonbrown4d/regimux/internal/store/meta"
 	"github.com/lyonbrown4d/regimux/internal/store/object"
+	"golang.org/x/sync/semaphore"
 )
 
 const (
@@ -47,19 +48,19 @@ type ServiceDependencies struct {
 }
 
 type Service struct {
-	cfg           config.Config
-	metadata      meta.Store
-	cache         *artifactcache.Store
-	client        *http.Client
-	factory       *clientfactory.Factory
-	logger        *slog.Logger
-	publicURL     string
-	metadataTTL   time.Duration
-	fills         *artifactcache.FillTracker
-	metadataSlots chan struct{}
-	now           func() time.Time
-	events        events.Bus
-	warmPulls     *warmPullQueue
+	cfg          config.Config
+	metadata     meta.Store
+	cache        *artifactcache.Store
+	client       *http.Client
+	factory      *clientfactory.Factory
+	logger       *slog.Logger
+	publicURL    string
+	metadataTTL  time.Duration
+	fills        *artifactcache.FillTracker
+	metadataGate *semaphore.Weighted
+	now          func() time.Time
+	events       events.Bus
+	warmPulls    *warmPullQueue
 }
 
 type Request struct {

@@ -7,6 +7,7 @@ import (
 
 	"github.com/lyonbrown4d/regimux/internal/artifactcache"
 	"github.com/lyonbrown4d/regimux/internal/clientfactory"
+	"golang.org/x/sync/semaphore"
 )
 
 func NewService(deps ServiceDependencies) *Service {
@@ -36,17 +37,17 @@ func NewService(deps ServiceDependencies) *Service {
 		fills = artifactcache.NewFillTracker()
 	}
 	return &Service{
-		cfg:           deps.Config,
-		metadata:      deps.Metadata,
-		cache:         cache,
-		client:        deps.Client,
-		factory:       factory,
-		logger:        logger.With("component", "npm"),
-		publicURL:     strings.TrimRight(deps.Config.Server.PublicURL, "/"),
-		metadataTTL:   deps.MetadataTTL,
-		fills:         fills,
-		metadataSlots: make(chan struct{}, metadataTransformConcurrency),
-		now:           now,
-		events:        deps.Events,
+		cfg:          deps.Config,
+		metadata:     deps.Metadata,
+		cache:        cache,
+		client:       deps.Client,
+		factory:      factory,
+		logger:       logger.With("component", "npm"),
+		publicURL:    strings.TrimRight(deps.Config.Server.PublicURL, "/"),
+		metadataTTL:  deps.MetadataTTL,
+		fills:        fills,
+		metadataGate: semaphore.NewWeighted(metadataTransformConcurrency),
+		now:          now,
+		events:       deps.Events,
 	}
 }

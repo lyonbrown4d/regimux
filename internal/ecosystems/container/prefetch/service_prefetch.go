@@ -10,8 +10,6 @@ import (
 	collectionlist "github.com/arcgolabs/collectionx/list"
 	"github.com/lyonbrown4d/regimux/internal/ecosystems/container/cache"
 	"github.com/lyonbrown4d/regimux/internal/store/meta"
-	"github.com/lyonbrown4d/regimux/internal/worker"
-	"github.com/panjf2000/ants/v2"
 )
 
 func (s *Service) prefetchRepository(
@@ -34,7 +32,7 @@ func (s *Service) prefetchRepository(
 	})
 	state := newPrefetchTaskState(candidates.Len())
 	tasks := s.buildPrefetchTasks(ctx, opts, execution, candidates, state)
-	if err := worker.RunAll(ctx, s.prefetchPool(), tasks); err != nil {
+	if err := s.workers.RunIOFailFast(ctx, tasks); err != nil {
 		if isContextError(err) {
 			return repositoryPrefetchReport{}, cacheWrap(err, "prefetch repository")
 		}
@@ -226,13 +224,6 @@ func (s *Service) logPrefetchSuccess(ctx context.Context, candidate Candidate, r
 		"reason", candidate.Reason,
 		"score", candidate.Score,
 	)
-}
-
-func (s *Service) prefetchPool() *ants.Pool {
-	if s == nil || s.workers == nil {
-		return nil
-	}
-	return s.workers.IOPool()
 }
 
 type prefetchTaskState struct {

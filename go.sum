@@ -36,8 +36,6 @@ github.com/arcgolabs/collectionx/bitset v1.0.1 h1:OTnwWHomLABLDhlOBbXi+16QklOfMk
 github.com/arcgolabs/collectionx/bitset v1.0.1/go.mod h1:bAR6yt01inE1NytHn2G6pQNl9uk3R/E+pihd8buziH8=
 github.com/arcgolabs/collectionx/graph v1.0.0 h1:WWHGm57zl8rbju8Iywa8NlTruX+VgotaZetsFeK+PjQ=
 github.com/arcgolabs/collectionx/graph v1.0.0/go.mod h1:5nyFbVoytU/X//DqZ95hj+dM1Bm18Q4WQaJ+Aklr5Dg=
-github.com/arcgolabs/collectionx/interval v1.0.1 h1:7oNb55b19kFrgy+4PtTtcKnd9kOpyxxpS/61MhPHmok=
-github.com/arcgolabs/collectionx/interval v1.0.1/go.mod h1:d9yXuofZN0xzTL+ZJKP1NSJOvewVBIccV6ISD9K7XU0=
 github.com/arcgolabs/collectionx/list v1.0.1 h1:9h//XwgTw4lFCkm1MvTQjZld7dAD+wQ8M7IiNFOxQx8=
 github.com/arcgolabs/collectionx/list v1.0.1/go.mod h1:FU55247oH23p6066AanROZZ7Zkm5gy8VHtqN5f9FeGc=
 github.com/arcgolabs/collectionx/mapping v1.0.1 h1:wz9dQ23Pth2T98rXVBKIKFyLFDWJiMKuEBUmkk3qJzg=

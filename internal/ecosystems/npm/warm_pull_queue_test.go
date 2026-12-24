@@ -71,6 +71,12 @@ func TestWarmResponsesDoNotWaitForPullCountsAndCloseDrainsThem(t *testing.T) {
 	if !ok || record.Count != 10 {
 		t.Fatalf("pull record = %+v, want 10 total pulls", record)
 	}
+	getMetadata("hit")
+	record, ok, err = store.Pull(t.Context(), key)
+	requireNoError(t, "read synchronous pull count after close", err)
+	if !ok || record.Count != 11 {
+		t.Fatalf("pull record after close = %+v, want 11 total pulls", record)
+	}
 }
 
 func newGatedWarmPullService(t *testing.T) (*npm.Service, *gatedWarmPullStore) {
@@ -90,7 +96,9 @@ func newGatedWarmPullService(t *testing.T) (*npm.Service, *gatedWarmPullStore) {
 		Config:   config.Config{NPM: config.DependencyEcosystemConfig{"npmjs": {Registry: upstream.URL}}},
 		Metadata: store, Objects: objects,
 	})
-	requireNoError(t, "start npm warm history", service.Start(t.Context()))
+	startCtx, cancelStart := context.WithCancel(t.Context())
+	defer cancelStart()
+	requireNoError(t, "start npm warm history", service.Start(startCtx))
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()

@@ -22,21 +22,14 @@ type clientPullBatchRecorder interface {
 	RecordClientPullBatch(context.Context, meta.PullKey, meta.ClientPullBatch) error
 }
 
-type warmPullKey struct {
-	pull   meta.PullKey
-	alias  string
-	accept string
-}
-
 type warmPullQueue struct {
 	bus      events.Bus
 	recorder clientPullBatchRecorder
 	logger   *slog.Logger
 	mu       sync.Mutex
-	pending  map[warmPullKey]meta.ClientPullBatch
-	stop     chan struct{}
+	pending  map[pullTarget]meta.ClientPullBatch
+	drain    chan map[pullTarget]meta.ClientPullBatch
 	done     chan struct{}
-	stopping bool
 	cancel   context.CancelFunc
 }
 
@@ -46,8 +39,8 @@ func newWarmPullQueue(parent context.Context, recorder clientPullBatchRecorder, 
 		recorder: recorder,
 		bus:      bus,
 		logger:   logger,
-		pending:  make(map[warmPullKey]meta.ClientPullBatch),
-		stop:     make(chan struct{}),
+		pending:  make(map[pullTarget]meta.ClientPullBatch),
+		drain:    make(chan map[pullTarget]meta.ClientPullBatch, 1),
 		done:     make(chan struct{}),
 		cancel:   cancel,
 	}
@@ -55,12 +48,12 @@ func newWarmPullQueue(parent context.Context, recorder clientPullBatchRecorder, 
 	return queue
 }
 
-func (q *warmPullQueue) submit(key warmPullKey, at time.Time) bool {
+func (q *warmPullQueue) submit(target pullTarget, at time.Time) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
-	batch, exists := q.pending[key]
-	if q.stopping || !exists && len(q.pending) >= maxPendingWarmPullKeys {
+	batch, exists := q.pending[target]
+	if q.pending == nil || !exists && len(q.pending) >= maxPendingWarmPullKeys {
 		return false
 	}
 	if !exists {
@@ -73,7 +66,7 @@ func (q *warmPullQueue) submit(key warmPullKey, at time.Time) bool {
 		batch.LastAt = at
 	}
 	batch.Count++
-	q.pending[key] = batch
+	q.pending[target] = batch
 	return true
 }
 
@@ -86,57 +79,52 @@ func (q *warmPullQueue) run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-q.stop:
-			q.flush(ctx)
+		case pending := <-q.drain:
+			q.flush(ctx, pending)
 			return
 		case <-ticker.C:
-			q.flush(ctx)
+			q.flush(ctx, q.takePending())
 		}
 	}
 }
 
-func (q *warmPullQueue) flush(ctx context.Context) {
-	pending := q.takePending()
+func (q *warmPullQueue) flush(ctx context.Context, pending map[pullTarget]meta.ClientPullBatch) {
 	if len(pending) == 0 {
 		return
 	}
 	writers := pool.New().WithMaxGoroutines(warmPullWriteConcurrency)
-	for key, batch := range pending {
+	for target, batch := range pending {
 		if ctx.Err() != nil {
 			break
 		}
-		writers.Go(func() { q.write(ctx, key, batch) })
+		writers.Go(func() { q.write(ctx, target, batch) })
 	}
 	writers.Wait()
 }
 
-func (q *warmPullQueue) takePending() map[warmPullKey]meta.ClientPullBatch {
+func (q *warmPullQueue) takePending() map[pullTarget]meta.ClientPullBatch {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if len(q.pending) == 0 {
 		return nil
 	}
 	pending := q.pending
-	q.pending = make(map[warmPullKey]meta.ClientPullBatch)
+	q.pending = make(map[pullTarget]meta.ClientPullBatch)
 	return pending
 }
 
-func (q *warmPullQueue) write(ctx context.Context, key warmPullKey, batch meta.ClientPullBatch) {
+func (q *warmPullQueue) write(ctx context.Context, target pullTarget, batch meta.ClientPullBatch) {
 	writeCtx, cancel := context.WithTimeout(ctx, warmPullWriteTimeout)
-	err := q.recorder.RecordClientPullBatch(writeCtx, key.pull, batch)
+	err := q.recorder.RecordClientPullBatch(writeCtx, target.key(), batch)
 	cancel()
 	if err != nil {
-		q.logger.WarnContext(ctx, "record npm warm pulls failed", "alias", key.alias, "package", key.pull.Repository, "count", batch.Count, "error", err)
+		q.logger.WarnContext(ctx, "record npm warm pulls failed", "alias", target.alias, "package", target.repository, "count", batch.Count, "error", err)
 	}
 	refreshCtx, cancelRefresh := context.WithTimeout(ctx, warmPullWriteTimeout)
 	defer cancelRefresh()
-	err = events.Publish(refreshCtx, q.bus, events.ArtifactPulled{
-		Ecosystem: ecosystemNPM, Kind: routeMetadata, Alias: key.alias,
-		Repository: key.pull.Repository, Reference: key.pull.Reference, Accept: key.accept,
-		Status: cacheHit, Occurrences: batch.Count,
-	})
+	err = events.Publish(refreshCtx, q.bus, target.artifactEvent(cacheHit, batch.Count))
 	if err != nil {
-		q.logger.WarnContext(refreshCtx, "queue npm warm pull refresh failed", "alias", key.alias, "package", key.pull.Repository, "error", err)
+		q.logger.WarnContext(refreshCtx, "queue npm warm pull refresh failed", "alias", target.alias, "package", target.repository, "error", err)
 	}
 }
 
@@ -158,9 +146,10 @@ func (s *Service) Close(ctx context.Context) error {
 	}
 	q := s.warmPulls
 	q.mu.Lock()
-	if !q.stopping {
-		q.stopping = true
-		close(q.stop)
+	if q.pending != nil {
+		// A nil map stops admission. The worker owns the final batch after this send.
+		q.drain <- q.pending
+		q.pending = nil
 	}
 	q.mu.Unlock()
 	select {

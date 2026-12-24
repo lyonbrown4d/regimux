@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/lyonbrown4d/regimux/pkg/distribution"
-	retry "github.com/sethvargo/go-retry"
 	"resty.dev/v3"
 )
 
@@ -24,7 +23,6 @@ type requestAttempt struct {
 	runtime upstreamRuntime
 	spec    requestSpec
 	state   requestAttemptState
-	backoff retry.Backoff
 	number  int
 	total   int
 }
@@ -126,33 +124,21 @@ func (c *Client) execute(
 	if runtime.client == nil {
 		return upstreamResponse{}, newError("upstream http client is not configured")
 	}
-	maxAttempts := maxUpstreamAttempts(runtime.config.HTTP.Retry)
-	state := requestAttemptState{
-		startedAt: time.Now(),
-		size:      -1,
+	attempt := requestAttempt{
+		runtime: runtime,
+		spec:    spec,
+		state:   requestAttemptState{startedAt: time.Now(), size: -1},
+		total:   maxUpstreamAttempts(runtime.config.HTTP.Retry),
 	}
-	backoff := upstreamRetryBackoff(runtime.config.HTTP.Retry)
-
-	for number := range maxAttempts {
-		attempt := requestAttempt{
-			runtime: runtime,
-			spec:    spec,
-			state:   state,
-			backoff: backoff,
-			number:  number + 1,
-			total:   maxAttempts,
-		}
-		resp, shouldRetry, err := c.executeAttempt(ctx, attempt)
-		if err != nil {
-			return upstreamResponse{}, err
-		}
-		if shouldRetry {
-			continue
-		}
-		return resp, nil
+	var response upstreamResponse
+	var err error
+	if attempt.total == 1 || ctx == nil {
+		response, err = c.executeAttempt(ctx, &attempt)
+	} else {
+		response, err = c.executeWithRetry(ctx, &attempt)
 	}
-
-	return upstreamResponse{}, newError("upstream request did not execute")
+	c.publishAttempt(ctx, attempt, err)
+	return response, err
 }
 
 type requestAttemptState struct {
@@ -163,59 +149,13 @@ type requestAttemptState struct {
 
 func (c *Client) executeAttempt(
 	ctx context.Context,
-	attempt requestAttempt,
-) (upstreamResponse, bool, error) {
-	resp, err := c.executeOnce(ctx, attempt)
-	if err != nil {
-		return c.handleAttemptError(ctx, attempt, err)
-	}
-
+	attempt *requestAttempt,
+) (upstreamResponse, error) {
+	attempt.number++
+	resp, err := c.executeOnce(ctx, *attempt)
 	attempt.state.status = resp.StatusCode
 	attempt.state.size = contentLength(resp.Header)
-	if !shouldRetryUpstreamStatus(resp.StatusCode) || attempt.number >= attempt.total {
-		c.publishAttempt(ctx, attempt, nil)
-		return resp, false, nil
-	}
-	if err := c.prepareRetry(ctx, attempt, &resp, nil); err != nil {
-		c.publishAttempt(ctx, attempt, err)
-		return upstreamResponse{}, false, err
-	}
-	return upstreamResponse{}, true, nil
-}
-
-func (c *Client) handleAttemptError(
-	ctx context.Context,
-	attempt requestAttempt,
-	err error,
-) (upstreamResponse, bool, error) {
-	if !shouldRetryUpstreamError(err) || attempt.number >= attempt.total {
-		c.publishAttempt(ctx, attempt, err)
-		return upstreamResponse{}, false, err
-	}
-	if retryErr := c.prepareRetry(ctx, attempt, nil, err); retryErr != nil {
-		c.publishAttempt(ctx, attempt, retryErr)
-		return upstreamResponse{}, false, retryErr
-	}
-	return upstreamResponse{}, true, nil
-}
-
-func (c *Client) prepareRetry(
-	ctx context.Context,
-	attempt requestAttempt,
-	resp *upstreamResponse,
-	cause error,
-) error {
-	if resp != nil {
-		if err := drainAndClose(resp.Body); err != nil {
-			return err
-		}
-	}
-	wait, stop := attempt.backoff(safeRetryCount(attempt.number - 1))
-	if stop {
-		return nil
-	}
-	c.logUpstreamRetry(ctx, attempt, cause, wait)
-	return waitRetry(ctx, wait)
+	return resp, err
 }
 
 func (c *Client) publishAttempt(
