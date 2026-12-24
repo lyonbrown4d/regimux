@@ -11,26 +11,22 @@ import (
 	"testing"
 
 	"github.com/lyonbrown4d/regimux/internal/spool"
+	"golang.org/x/sync/semaphore"
 )
 
-func TestAcquireMetadataSlotHonorsCancellationAndRelease(t *testing.T) {
-	slots := make(chan struct{}, 1)
-	release, err := acquireMetadataSlot(context.Background(), slots)
-	if err != nil {
-		t.Fatalf("acquire first slot: %v", err)
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
+func TestCanceledMetadataPreparationDoesNotTakePermit(t *testing.T) {
+	gate := semaphore.NewWeighted(1)
+	service := &Service{metadataGate: gate}
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := acquireMetadataSlot(ctx, slots); !errors.Is(err, context.Canceled) {
-		t.Fatalf("acquire canceled slot error = %v, want context.Canceled", err)
+	fetch := &upstreamFetch{body: http.NoBody}
+	if _, err := service.prepareAdmittedMetadata(ctx, Request{}, route{Kind: routeMetadata}, fetch); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled metadata preparation error = %v, want context.Canceled", err)
 	}
-
-	release()
-	release()
-	if _, err := acquireMetadataSlot(context.Background(), slots); err != nil {
-		t.Fatalf("acquire released slot: %v", err)
+	if !gate.TryAcquire(1) {
+		t.Fatal("canceled metadata preparation retained its permit")
 	}
+	gate.Release(1)
 }
 
 func TestPrepareMetadataSpoolsRewrittenBody(t *testing.T) {

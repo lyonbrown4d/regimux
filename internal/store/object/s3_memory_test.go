@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -15,6 +16,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/lyonbrown4d/regimux/internal/store/object"
 	ocidigest "github.com/opencontainers/go-digest"
+	"github.com/stretchr/testify/require"
 )
 
 func TestS3SmallConcurrentUploadsKeepBoundedLiveBuffers(t *testing.T) {
@@ -74,6 +76,57 @@ func TestS3UploadAdmissionCancelsWithoutReadingAndRecovers(t *testing.T) {
 	if _, err := store.Put(ctx, ocidigest.FromBytes(payload).String(), bytes.NewReader(payload), object.PutOptions{}); err != nil {
 		t.Fatalf("upload after cancellation and release: %v", err)
 	}
+}
+
+func TestS3SeekableMultipartKeepsBoundedLiveBuffers(t *testing.T) {
+	const (
+		partSize  = 5 << 20
+		partCount = 4
+		size      = partSize*partCount - 1
+	)
+	file, digest := makeMemoryMultipartSpool(t, size)
+	client := newBlockedMemoryS3Client(partCount)
+	defer client.unblock()
+	store, err := object.NewS3WithClient(client, object.S3Options{
+		Bucket: "memory-test", PartSize: partSize, UploadConcurrency: partCount,
+	})
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	runtime.GC()
+	var before runtime.MemStats
+	runtime.ReadMemStats(&before)
+	results := make(chan error, 1)
+	go func() {
+		_, err := store.Put(ctx, digest, object.ImmutableFileReader(file), object.PutOptions{})
+		results <- err
+	}()
+	waitForMemoryUploadEntries(ctx, t, client.entered, partCount)
+	runtime.GC()
+	var during runtime.MemStats
+	runtime.ReadMemStats(&during)
+	delta := liveHeapGrowth(before.HeapAlloc, during.HeapAlloc)
+	t.Logf("blocked seekable multipart upload: payload=%d bytes live_heap_growth=%d bytes", size, delta)
+	require.Less(t, delta, uint64(8<<20), "four in-flight parts should not retain their payloads on the heap")
+
+	client.unblock()
+	waitForMemoryUploadResults(ctx, t, results, 1)
+	require.NoError(t, verifyMemoryS3Object(ctx, store, digest, size))
+}
+
+func makeMemoryMultipartSpool(t *testing.T, size int64) (*os.File, string) {
+	t.Helper()
+	file, err := os.CreateTemp(t.TempDir(), "multipart-*.spool")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, file.Close()) })
+	require.NoError(t, file.Truncate(size))
+	digester := ocidigest.Canonical.Digester()
+	_, err = io.Copy(digester.Hash(), file)
+	require.NoError(t, err)
+	_, err = file.Seek(0, io.SeekStart)
+	require.NoError(t, err)
+	return file, digester.Digest().String()
 }
 
 type countedS3Reader struct {
@@ -165,6 +218,17 @@ func (client *blockedMemoryS3Client) PutObject(
 		return nil, err
 	}
 	return client.fakeS3Client.PutObject(ctx, input, opts...)
+}
+
+func (client *blockedMemoryS3Client) UploadPart(
+	ctx context.Context,
+	input *s3.UploadPartInput,
+	opts ...func(*s3.Options),
+) (*s3.UploadPartOutput, error) {
+	if err := client.wait(ctx); err != nil {
+		return nil, err
+	}
+	return client.fakeS3Client.UploadPart(ctx, input, opts...)
 }
 
 func (client *blockedMemoryS3Client) wait(ctx context.Context) error {

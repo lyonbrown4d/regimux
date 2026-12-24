@@ -16,7 +16,6 @@ import (
 	"github.com/lyonbrown4d/regimux/internal/store/meta"
 	"github.com/lyonbrown4d/regimux/internal/upstreamhttp"
 	"github.com/lyonbrown4d/regimux/internal/worker"
-	"github.com/panjf2000/ants/v2"
 	"github.com/samber/oops"
 	"go.uber.org/multierr"
 )
@@ -86,7 +85,7 @@ func (p *EndpointProber) Probe(ctx context.Context, target ProbeTarget) error {
 		}
 	})
 
-	probeErr := worker.RunAllSettled(ctx, p.probePool(), tasks)
+	probeErr := p.workers.RunIOAllSettledConcurrent(ctx, tasks)
 	successCount := int(successes.Load())
 	failureCount := int(failures.Load())
 	if successCount > 0 {
@@ -172,13 +171,6 @@ func (p *EndpointProber) clientFor(cfg config.UpstreamConfig, baseURL string) (c
 		return nil, oops.Wrapf(err, "create ecosystem probe client")
 	}
 	return client, nil
-}
-
-func (p *EndpointProber) probePool() *ants.Pool {
-	if p == nil || p.workers == nil {
-		return nil
-	}
-	return p.workers.IOPool()
 }
 
 func (p *EndpointProber) recordSuccess(ctx context.Context, target ProbeTarget, endpoint string, latency time.Duration, at time.Time) error {

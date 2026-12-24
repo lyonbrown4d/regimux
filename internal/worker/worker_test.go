@@ -25,7 +25,7 @@ func (l taskList) Range(fn func(index int, task func(context.Context) error) boo
 	}
 }
 
-func TestRunAllSettledDoesNotCancelSiblingTasks(t *testing.T) {
+func TestRunIOAllSettledConcurrentWithoutPoolDoesNotCancelSiblingTasks(t *testing.T) {
 	t.Parallel()
 
 	secondStarted := make(chan struct{})
@@ -47,7 +47,8 @@ func TestRunAllSettledDoesNotCancelSiblingTasks(t *testing.T) {
 		},
 	}
 
-	err := worker.RunAllSettled(context.Background(), nil, tasks)
+	var pools *worker.Pools
+	err := pools.RunIOAllSettledConcurrent(t.Context(), tasks)
 	if err == nil || !strings.Contains(err.Error(), "first failure") {
 		t.Fatalf("RunAllSettled error = %v, want first failure", err)
 	}

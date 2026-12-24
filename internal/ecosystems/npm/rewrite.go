@@ -3,6 +3,7 @@ package npm
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"io"
 	"net/url"
@@ -33,15 +34,17 @@ func (m *metadataRewrite) run() (bool, error) {
 	if bytes.Equal(bytes.TrimSpace(m.body), []byte("null")) {
 		return false, m.write(m.body)
 	}
-	decoder := json.NewDecoder(bytes.NewReader(m.body))
+	// The outer check rejects invalid UTF-8 bytes. Keep the previous decoder's
+	// compatibility with duplicate names and unpaired Unicode escapes.
+	decoder := jsontext.NewDecoder(bytes.NewReader(m.body), jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
 	opening, err := readMetadataToken(decoder)
 	if err != nil {
 		return false, err
 	}
-	if opening != json.Delim('{') {
+	if opening.Kind() != jsontext.KindBeginObject {
 		return false, errors.New("npm metadata must be a JSON object")
 	}
-	for decoder.More() {
+	for decoder.PeekKind() != jsontext.KindEndObject {
 		if err := m.rewriteField(decoder); err != nil {
 			return false, err
 		}
@@ -49,24 +52,23 @@ func (m *metadataRewrite) run() (bool, error) {
 	return m.copied > 0, m.write(m.body[m.copied:])
 }
 
-func (m *metadataRewrite) rewriteField(decoder *json.Decoder) error {
+func (m *metadataRewrite) rewriteField(decoder *jsontext.Decoder) error {
 	field, err := readMetadataToken(decoder)
 	if err != nil {
 		return err
 	}
-	remaining := bytes.TrimLeft(m.body[decoder.InputOffset():], " \t\r\n:")
-	if field == "versions" && remaining[0] == '{' {
+	if field.String() == "versions" && decoder.PeekKind() == jsontext.KindBeginObject {
 		return m.rewriteVersions(decoder)
 	}
 	_, err = readMetadataValue(decoder)
 	return err
 }
 
-func (m *metadataRewrite) rewriteVersions(decoder *json.Decoder) error {
+func (m *metadataRewrite) rewriteVersions(decoder *jsontext.Decoder) error {
 	if _, err := readMetadataToken(decoder); err != nil {
 		return err
 	}
-	for decoder.More() {
+	for decoder.PeekKind() != jsontext.KindEndObject {
 		if _, err := readMetadataToken(decoder); err != nil {
 			return err
 		}
@@ -82,7 +84,7 @@ func (m *metadataRewrite) rewriteVersions(decoder *json.Decoder) error {
 	return err
 }
 
-func (m *metadataRewrite) writeVersion(raw json.RawMessage, end int) error {
+func (m *metadataRewrite) writeVersion(raw []byte, end int) error {
 	replacement, err := m.rewriteVersion(raw)
 	if err != nil || replacement == nil {
 		return err
@@ -97,14 +99,14 @@ func (m *metadataRewrite) writeVersion(raw json.RawMessage, end int) error {
 	return nil
 }
 
-func readMetadataToken(decoder *json.Decoder) (json.Token, error) {
-	token, err := decoder.Token()
+func readMetadataToken(decoder *jsontext.Decoder) (jsontext.Token, error) {
+	token, err := decoder.ReadToken()
 	return token, wrapError(err, "read npm metadata token")
 }
 
-func readMetadataValue(decoder *json.Decoder) (json.RawMessage, error) {
-	var raw json.RawMessage
-	if err := decoder.Decode(&raw); err != nil {
+func readMetadataValue(decoder *jsontext.Decoder) (jsontext.Value, error) {
+	raw, err := decoder.ReadValue()
+	if err != nil {
 		return nil, wrapError(err, "read npm metadata field")
 	}
 	if err := checkNPMMetadataShape(raw, npmMetadataMaxStructureMarkers); err != nil {
@@ -165,64 +167,48 @@ func (m *metadataRewrite) rewriteTarball(raw json.RawMessage) (json.RawMessage, 
 	if strings.TrimSpace(tarball) == "" {
 		return nil, nil
 	}
-	length, ok := localTarballURLLength(tarball, m.proxyBase, m.registryBase, m.metadataURL)
+	parts, ok := localTarballURLParts(tarball, m.proxyBase, m.registryBase, m.metadataURL)
 	if !ok {
 		return nil, nil
+	}
+	var length int64
+	for _, part := range parts {
+		length += int64(len(part))
 	}
 	growth := max(0, length-int64(len(tarball)))
 	if growth > m.growthBudget {
 		return nil, errMetadataOutputLimit
 	}
 	m.growthBudget -= growth
-	local, ok := localTarballURL(tarball, m.proxyBase, m.registryBase, m.metadataURL)
-	if !ok {
-		return nil, nil
-	}
-	encoded, err := json.Marshal(local)
+	encoded, err := json.Marshal(strings.Join(parts, ""))
 	return encoded, wrapError(err, "encode npm metadata tarball")
 }
 
-func localTarballURL(tarballURL, proxyBase, registryBaseURL, metadataURL string) (string, bool) {
-	resolved, tail, ok := localTarballTarget(tarballURL, registryBaseURL, metadataURL)
-	if !ok {
-		return "", false
-	}
-	return formatLocalTarballURL(proxyBase, tail, resolved), true
-}
-
-func localTarballURLLength(tarballURL, proxyBase, registryBaseURL, metadataURL string) (int64, bool) {
-	resolved, tail, ok := localTarballTarget(tarballURL, registryBaseURL, metadataURL)
-	if !ok {
-		return 0, false
-	}
-	base := strings.TrimRight(proxyBase, "/")
-	length := int64(len(base) + len(tail) + 1)
-	if base == "" {
-		length = int64(len("/npm/") + len(tail))
-	}
-	if resolved.RawQuery != "" {
-		length += int64(len(resolved.RawQuery) + 1)
-	}
-	if fragment := resolved.EscapedFragment(); fragment != "" {
-		length += int64(len(fragment) + 1)
-	}
-	return length, true
-}
-
-func localTarballTarget(tarballURL, registryBaseURL, metadataURL string) (*url.URL, string, bool) {
+func localTarballURLParts(tarballURL, proxyBase, registryBaseURL, metadataURL string) ([]string, bool) {
 	resolved, ok := resolveTarballURL(tarballURL, metadataURL)
 	if !ok {
-		return nil, "", false
+		return nil, false
 	}
 	registryURL, ok := parseRegistryURL(registryBaseURL)
 	if !ok {
-		return nil, "", false
+		return nil, false
 	}
 	tail, ok := registryTarballTail(resolved, registryURL)
 	if !ok {
-		return nil, "", false
+		return nil, false
 	}
-	return resolved, tail, true
+	base := strings.TrimRight(proxyBase, "/")
+	if base == "" {
+		base = "/npm"
+	}
+	parts := []string{base, "/", tail}
+	if resolved.RawQuery != "" {
+		parts = append(parts, "?", resolved.RawQuery)
+	}
+	if fragment := resolved.EscapedFragment(); fragment != "" {
+		parts = append(parts, "#", fragment)
+	}
+	return parts, true
 }
 
 func resolveTarballURL(tarballURL, metadataURL string) (*url.URL, bool) {
@@ -258,21 +244,6 @@ func registryTarballTail(resolved, registryURL *url.URL) (string, bool) {
 		return "", false
 	}
 	return tail, true
-}
-
-func formatLocalTarballURL(proxyBase, tail string, resolved *url.URL) string {
-	base := strings.TrimRight(proxyBase, "/")
-	local := base + "/" + tail
-	if base == "" {
-		local = "/npm/" + tail
-	}
-	if resolved.RawQuery != "" {
-		local += "?" + resolved.RawQuery
-	}
-	if fragment := resolved.EscapedFragment(); fragment != "" {
-		local += "#" + fragment
-	}
-	return local
 }
 
 func localBase(proxyBaseURL, alias string) string {

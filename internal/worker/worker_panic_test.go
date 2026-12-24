@@ -10,7 +10,7 @@ import (
 	"github.com/lyonbrown4d/regimux/internal/worker"
 )
 
-func TestRunAllReturnsTaskPanic(t *testing.T) {
+func TestRunIOFailFastReturnsTaskPanic(t *testing.T) {
 	t.Parallel()
 
 	pools := worker.NewPoolsConfig(1, 1, slog.New(slog.DiscardHandler))
@@ -19,15 +19,15 @@ func TestRunAllReturnsTaskPanic(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 
-	err := worker.RunAll(ctx, pools.IOPool(), taskList{
+	err := pools.RunIOFailFast(ctx, taskList{
 		func(context.Context) error {
 			panic("boom")
 		},
 	})
 	if err == nil {
-		t.Fatal("RunAll() error = nil, want panic error")
+		t.Fatal("RunIOFailFast() error = nil, want panic error")
 	}
 	if !strings.Contains(err.Error(), "worker task panicked: boom") {
-		t.Fatalf("RunAll() error = %q", err)
+		t.Fatalf("RunIOFailFast() error = %q", err)
 	}
 }

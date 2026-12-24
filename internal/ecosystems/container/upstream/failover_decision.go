@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/arcgolabs/clientx"
 	"github.com/lyonbrown4d/regimux/pkg/distribution"
 )
 
@@ -28,20 +27,9 @@ func shouldFailover(req failoverRequest, err error) bool {
 
 	list := distribution.FromError(err)
 	if list == nil {
-		return shouldFailoverError(err)
+		return isTransientTransportError(err)
 	}
 	return shouldFailoverStatus(req, list.Status)
-}
-
-func shouldFailoverError(err error) bool {
-	switch clientx.KindOf(err) {
-	case clientx.ErrorKindTimeout, clientx.ErrorKindTemporary, clientx.ErrorKindConnRefused, clientx.ErrorKindDNS, clientx.ErrorKindNetwork:
-		return true
-	case clientx.ErrorKindUnknown, clientx.ErrorKindCanceled, clientx.ErrorKindTLS, clientx.ErrorKindClosed, clientx.ErrorKindCodec:
-		return false
-	default:
-		return false
-	}
 }
 
 func shouldFailoverStatus(req failoverRequest, status int) bool {

@@ -3,41 +3,33 @@ package pypi
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
-	"sync"
 
 	"github.com/lyonbrown4d/regimux/internal/upstreamhttp"
 )
 
 const metadataTransformConcurrency = 2
 
-func acquireMetadataSlot(ctx context.Context, slots chan struct{}) (func(), error) {
+func (s *Service) prepareAdmittedIndex(
+	ctx context.Context, req Request, requestRoute Route, fetched *upstreamFetch,
+) (*upstreamFetch, error) {
 	if ctx == nil {
+		closeReadCloser(fetched.body, s.logger, "close pypi index before admission")
 		return nil, errors.New("pypi metadata admission context is nil")
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("check pypi metadata admission context: %w", err)
+	if err := s.metadataGate.Acquire(ctx, 1); err != nil {
+		closeReadCloser(fetched.body, s.logger, "close pypi index after admission cancellation")
+		return nil, wrapError(err, "admit pypi index transformation")
 	}
-	select {
-	case slots <- struct{}{}:
-		if err := ctx.Err(); err != nil {
-			<-slots
-			return nil, fmt.Errorf("check pypi metadata admission context: %w", err)
-		}
-		var once sync.Once
-		return func() { once.Do(func() { <-slots }) }, nil
-	case <-ctx.Done():
-		return nil, fmt.Errorf("wait for pypi metadata admission: %w", ctx.Err())
-	}
+	defer s.metadataGate.Release(1)
+	return s.prepareFetched(req, requestRoute, fetched)
 }
 
 func (s *Service) withSimpleIndexAdmission(ctx context.Context, body io.Reader, consume func([]byte)) bool {
-	release, err := acquireMetadataSlot(ctx, s.metadataSlots)
-	if err != nil {
+	if ctx == nil || s.metadataGate.Acquire(ctx, 1) != nil {
 		return false
 	}
-	defer release()
+	defer s.metadataGate.Release(1)
 
 	data, err := upstreamhttp.ReadAllLimited(body, pypiSimpleIndexMaxBytes)
 	if err != nil {

@@ -42,12 +42,26 @@ func (p *Pools) IOPool() *ants.Pool {
 	return p.ioPool
 }
 
+// RunIOAllSettled collects task errors and falls back to sequential execution
+// when the IO pool is disabled.
 func (p *Pools) RunIOAllSettled(ctx context.Context, tasks TaskIterable) error {
-	if p != nil && p.ioPool != nil {
-		return RunAllSettled(ctx, p.ioPool, tasks)
+	if pool := p.IOPool(); pool != nil {
+		return runTasks(ctx, pool, tasks, false)
 	}
 	return runAllSettledSequential(ctx, tasks)
 }
+
+// RunIOAllSettledConcurrent runs every task and collects errors. Without an
+// IO pool the tasks still run concurrently.
+func (p *Pools) RunIOAllSettledConcurrent(ctx context.Context, tasks TaskIterable) error {
+	return runTasks(ctx, p.IOPool(), tasks, false)
+}
+
+// RunIOFailFast runs tasks concurrently and cancels siblings when a task fails.
+func (p *Pools) RunIOFailFast(ctx context.Context, tasks TaskIterable) error {
+	return runTasks(ctx, p.IOPool(), tasks, true)
+}
+
 func (p *Pools) LeasePool() *ants.Pool {
 	if p == nil {
 		return nil
@@ -103,28 +117,7 @@ type TaskIterable interface {
 	Range(fn func(index int, task func(context.Context) error) bool)
 }
 
-func RunAll(ctx context.Context, pool *ants.Pool, tasks TaskIterable) error {
-	if tasks == nil || tasks.Len() == 0 {
-		return nil
-	}
-	if ctx == nil {
-		return oops.Errorf("worker context is required")
-	}
-
-	runtime := newConcContextPool(ctx, pool).WithCancelOnError().WithFirstError()
-	tasks.Range(func(_ int, task func(context.Context) error) bool {
-		runtime.Go(func(taskCtx context.Context) error {
-			return runOne(taskCtx, pool, task)
-		})
-		return true
-	})
-	if err := runtime.Wait(); err != nil {
-		return oops.Wrapf(err, "run worker tasks")
-	}
-	return nil
-}
-
-func RunAllSettled(ctx context.Context, pool *ants.Pool, tasks TaskIterable) error {
+func runTasks(ctx context.Context, pool *ants.Pool, tasks TaskIterable, failFast bool) error {
 	if tasks == nil || tasks.Len() == 0 {
 		return nil
 	}
@@ -133,12 +126,12 @@ func RunAllSettled(ctx context.Context, pool *ants.Pool, tasks TaskIterable) err
 	}
 
 	runtime := newConcContextPool(ctx, pool)
+	if failFast {
+		runtime.WithCancelOnError().WithFirstError()
+	}
 	tasks.Range(func(_ int, task func(context.Context) error) bool {
 		runtime.Go(func(taskCtx context.Context) error {
-			if err := runOne(taskCtx, pool, task); err != nil {
-				return err
-			}
-			return nil
+			return runOne(taskCtx, pool, task)
 		})
 		return true
 	})
@@ -168,6 +161,7 @@ func runAllSettledSequential(ctx context.Context, tasks TaskIterable) error {
 	}
 	return nil
 }
+
 func newConcContextPool(ctx context.Context, pool *ants.Pool) *concpool.ContextPool {
 	runtimePool := concpool.New().WithContext(ctx)
 	if pool != nil {

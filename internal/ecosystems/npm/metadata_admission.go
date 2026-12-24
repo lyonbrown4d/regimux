@@ -3,26 +3,19 @@ package npm
 import (
 	"context"
 	"errors"
-	"fmt"
-	"sync"
 )
 
-func acquireMetadataSlot(ctx context.Context, slots chan struct{}) (func(), error) {
+func (s *Service) prepareAdmittedMetadata(
+	ctx context.Context, req Request, requestRoute route, fetched *upstreamFetch,
+) (*upstreamFetch, error) {
 	if ctx == nil {
+		closeReadCloser(fetched.body, s.logger, "close npm metadata before admission")
 		return nil, errors.New("npm metadata admission context is nil")
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("check npm metadata admission context: %w", err)
+	if err := s.metadataGate.Acquire(ctx, 1); err != nil {
+		closeReadCloser(fetched.body, s.logger, "close npm metadata after admission cancellation")
+		return nil, wrapError(err, "admit npm metadata transformation")
 	}
-	select {
-	case slots <- struct{}{}:
-		if err := ctx.Err(); err != nil {
-			<-slots
-			return nil, fmt.Errorf("check npm metadata admission context: %w", err)
-		}
-		var once sync.Once
-		return func() { once.Do(func() { <-slots }) }, nil
-	case <-ctx.Done():
-		return nil, fmt.Errorf("wait for npm metadata admission: %w", ctx.Err())
-	}
+	defer s.metadataGate.Release(1)
+	return s.prepareFetched(req, requestRoute, fetched)
 }

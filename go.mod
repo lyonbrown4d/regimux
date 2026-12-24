@@ -10,7 +10,6 @@ require (
 	github.com/arcgolabs/authx/jwt v0.3.1
 	github.com/arcgolabs/clientx v0.1.5
 	github.com/arcgolabs/collectionx/bitset v1.0.1
-	github.com/arcgolabs/collectionx/interval v1.0.1
 	github.com/arcgolabs/collectionx/list v1.0.1
 	github.com/arcgolabs/collectionx/mapping v1.0.1
 	github.com/arcgolabs/collectionx/prefix v1.0.1

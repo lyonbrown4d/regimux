@@ -14,6 +14,7 @@ import (
 	"github.com/lyonbrown4d/regimux/internal/config"
 	"github.com/lyonbrown4d/regimux/internal/store/meta"
 	"github.com/lyonbrown4d/regimux/internal/store/object"
+	"golang.org/x/sync/semaphore"
 )
 
 func TestLegacyPackageProjectDerivationIsConservative(t *testing.T) {
@@ -52,7 +53,7 @@ func TestLegacyPackageIdentityFindsExactFreshTrustedIndexLink(t *testing.T) {
 	}))
 	defer index.Close()
 
-	service := &Service{client: http.DefaultClient, metadataSlots: make(chan struct{}, metadataTransformConcurrency)}
+	service := &Service{client: http.DefaultClient, metadataGate: semaphore.NewWeighted(metadataTransformConcurrency)}
 	cfg := config.UpstreamConfig{Registry: index.URL}
 	route := directPackageRoute(t, "https://files.example.test/demo-1.0-py3-none-any.whl", "token=abc&__regimux_trace=proxy")
 	project, gotDigest := service.legacyPackageIdentity(context.Background(), cfg, route)
@@ -71,7 +72,7 @@ func TestLegacyPackageIdentityRejectsSameFilenameFromDifferentURLOrMissingHash(t
 	}))
 	defer index.Close()
 
-	service := &Service{client: http.DefaultClient, metadataSlots: make(chan struct{}, metadataTransformConcurrency)}
+	service := &Service{client: http.DefaultClient, metadataGate: semaphore.NewWeighted(metadataTransformConcurrency)}
 	route := directPackageRoute(t, "https://files.example.test/demo-1.0-py3-none-any.whl", "")
 	project, digest := service.legacyPackageIdentity(context.Background(), config.UpstreamConfig{Registry: index.URL}, route)
 	if project != "" || digest != "" {

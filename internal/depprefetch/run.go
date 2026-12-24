@@ -8,8 +8,6 @@ import (
 	collectionlist "github.com/arcgolabs/collectionx/list"
 	"github.com/lyonbrown4d/regimux/internal/ecosystem"
 	"github.com/lyonbrown4d/regimux/internal/store/meta"
-	"github.com/lyonbrown4d/regimux/internal/worker"
-	"github.com/panjf2000/ants/v2"
 	"github.com/samber/oops"
 	"go.uber.org/multierr"
 )
@@ -79,7 +77,7 @@ func (s *Service) prefetchCandidates(
 			state:     state,
 		})
 	})
-	err := worker.RunAllSettled(ctx, s.prefetchPool(), tasks)
+	err := s.workers.RunIOAllSettledConcurrent(ctx, tasks)
 	state.apply(report)
 	if err != nil && isContextError(err) {
 		return oops.In("dependency-prefetch").Wrapf(err, "run dependency prefetch tasks")
@@ -226,11 +224,4 @@ func nextRetryAt(opts ecosystem.PrefetchOptions, attempt int) time.Time {
 		delay = opts.RetryWindow
 	}
 	return opts.Now.Add(delay)
-}
-
-func (s *Service) prefetchPool() *ants.Pool {
-	if s == nil || s.workers == nil {
-		return nil
-	}
-	return s.workers.IOPool()
 }
